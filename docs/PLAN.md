@@ -1,0 +1,38 @@
+# Distributed Job Scheduler: plan
+
+## Core design
+
+- **PostgreSQL is both the source of truth and the queue.** Nodes claim due jobs with
+  `SELECT ... FOR UPDATE SKIP LOCKED`. No Kafka, Redis or ZooKeeper.
+- **All nodes are identical.** Each one serves the API, schedules and runs jobs. No leader.
+- **Execution is at-least-once.** A node can crash after doing the work but before recording it,
+  so a job may run twice. Handlers must be idempotent.
+
+## PRs
+
+| PR | What it includes | Done when | Status |
+|---|---|---|---|
+| **1. Foundation and job API** | Postgres, Flyway, Docker Compose, Testcontainers, CI; `jobs` table, create/get/list endpoints, run now or at a set time, idempotency key | Submitting the same key twice creates one job, and CI passes | In progress: foundation written, API not started |
+| **2. Job execution** | `SKIP LOCKED` claiming, worker pool, Java handler registry, execution history, job IDs in logs | Two pollers and 1,000 jobs: each job is claimed once | Not started |
+| **3. Crash recovery** | Node registry, leases, heartbeats, expired-lease reaper, fencing tokens, graceful shutdown | Killing a node mid-job makes another finish it, and the old node's late result is rejected | Not started |
+| **4. Failure handling** | Retries with backoff and jitter, timeouts, cancellation, dead-letter state and replay | A failing job retries on schedule, lands in dead-letter, and can be replayed | Not started |
+| **5. Recurring jobs** | Cron schedules, time zones, pause/resume, missed-run and overlap policies | Three nodes create exactly one job per cron tick | Not started |
+| **6. Flow control, HTTP jobs and security** | Named queues, priorities, concurrency limits; HTTP callbacks, request signing, SSRF protection, API keys | Limits hold across all nodes, and unsafe callback targets are refused | Not started |
+| **7. Operations and scale proof** | Metrics, Grafana, health checks, dashboard, multi-node load and node-kill tests, README | Load test results are published, with no lost jobs | Not started |
+
+PRs 1-5 cover all the essentials. Until API keys arrive in PR 6, run the scheduler only on a
+local machine or private network.
+
+## Out of scope for now
+
+Job dependencies (DAGs), multi-tenancy, database sharding.
+
+## Running locally
+
+Needs JDK 21 (`JAVA_HOME`) and Docker.
+
+```
+docker compose up -d --wait
+./mvnw spring-boot:run      # http://localhost:8090
+./mvnw verify               # tests start their own Postgres
+```
