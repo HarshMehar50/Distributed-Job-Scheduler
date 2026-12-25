@@ -12,7 +12,7 @@
 
 | PR | What it includes | Done when | Status |
 |---|---|---|---|
-| **1. Foundation and job API** | Postgres, Flyway, Docker Compose, Testcontainers, CI; `jobs` table, create/get/list endpoints, run now or at a set time, idempotency key | Submitting the same key twice creates one job, and CI passes | In progress: foundation written, API not started |
+| **1. Foundation and job API** | Postgres, Flyway, Docker Compose, Testcontainers, CI; `jobs` table, create/get/list endpoints, run now or at a set time, idempotency key | Submitting the same key twice creates one job, and CI passes | Built and tested locally; CI runs when the PR is opened |
 | **2. Job execution** | `SKIP LOCKED` claiming, worker pool, Java handler registry, execution history, job IDs in logs | Two pollers and 1,000 jobs: each job is claimed once | Not started |
 | **3. Crash recovery** | Node registry, leases, heartbeats, expired-lease reaper, fencing tokens, graceful shutdown | Killing a node mid-job makes another finish it, and the old node's late result is rejected | Not started |
 | **4. Failure handling** | Retries with backoff and jitter, timeouts, cancellation, dead-letter state and replay | A failing job retries on schedule, lands in dead-letter, and can be replayed | Not started |
@@ -36,3 +36,17 @@ docker compose up -d --wait
 ./mvnw spring-boot:run      # http://localhost:8090
 ./mvnw verify               # tests start their own Postgres
 ```
+
+## Job API
+
+| Endpoint | Behaviour |
+|---|---|
+| `POST /jobs` | Body: `type`, optional `payload` (JSON object) and `runAt` (ISO time with offset; default now). Returns 201 |
+| `GET /jobs/{id}` | One job, or 404 |
+| `GET /jobs?status=&type=&limit=&before=` | Newest first, `limit` 1-200 (default 50). Pass `nextBefore` as `before` for the next page |
+
+Send an `Idempotency-Key` header to make `POST /jobs` safe to retry: the same request returns the
+original job (200), a different request with that key is refused (409).
+
+The app listens on `127.0.0.1` only, because there is no authentication until PR 6. Set
+`SERVER_ADDRESS` to override.
