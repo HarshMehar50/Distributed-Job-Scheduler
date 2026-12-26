@@ -12,8 +12,8 @@
 
 | PR | What it includes | Done when | Status |
 |---|---|---|---|
-| **1. Foundation and job API** | Postgres, Flyway, Docker Compose, Testcontainers, CI; `jobs` table, create/get/list endpoints, run now or at a set time, idempotency key | Submitting the same key twice creates one job, and CI passes | Built and tested locally; CI runs when the PR is opened |
-| **2. Job execution** | `SKIP LOCKED` claiming, worker pool, Java handler registry, execution history, job IDs in logs | Two pollers and 1,000 jobs: each job is claimed once | Not started |
+| **1. Foundation and job API** | Postgres, Flyway, Docker Compose, Testcontainers, CI; `jobs` table, create/get/list endpoints, run now or at a set time, idempotency key | Submitting the same key twice creates one job, and CI passes | Done |
+| **2. Job execution** | `SKIP LOCKED` claiming, worker pool, Java handler registry, execution history, job IDs in logs | Two pollers and 1,000 jobs: each job is claimed once | Built and tested locally; CI runs when the PR is opened |
 | **3. Crash recovery** | Node registry, leases, heartbeats, expired-lease reaper, fencing tokens, graceful shutdown | Killing a node mid-job makes another finish it, and the old node's late result is rejected | Not started |
 | **4. Failure handling** | Retries with backoff and jitter, timeouts, cancellation, dead-letter state and replay | A failing job retries on schedule, lands in dead-letter, and can be replayed | Not started |
 | **5. Recurring jobs** | Cron schedules, time zones, pause/resume, missed-run and overlap policies | Three nodes create exactly one job per cron tick | Not started |
@@ -50,3 +50,18 @@ original job (200), a different request with that key is refused (409).
 
 The app listens on `127.0.0.1` only, because there is no authentication until PR 6. Set
 `SERVER_ADDRESS` to override.
+
+## Job execution
+
+To run a new job type, add a Spring bean that implements `JobHandler`. The built-in `log` type just
+logs its payload. `GET /jobs/{id}/executions` lists a job's runs, oldest first.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `scheduler.worker.concurrency` | 10 | Jobs one node runs at once |
+| `scheduler.worker.poll-interval` | 1s | How often an idle node checks for due jobs |
+
+- A node only claims types it has a handler for. Other types stay `PENDING`.
+- A failed job is final until retries arrive in PR 4.
+- If a node dies mid-job, the job stays `RUNNING` until PR 3 adds recovery. A normal stop gives
+  running jobs 20 seconds to finish, then interrupts them, which records them as failed.
