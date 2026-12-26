@@ -7,6 +7,7 @@ import java.time.OffsetDateTime;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.example.distributedjobscheduler.job.JobStatus;
@@ -32,23 +33,26 @@ class ExecutionRepository {
         return jdbc.sql("""
                         WITH due AS (
                             SELECT id FROM jobs
-                            WHERE status = 'PENDING' AND run_at <= now() AND type = ANY (:types)
-                            ORDER BY run_at
+                            WHERE status = 'PENDING' AND next_attempt_at <= now() AND type = ANY (:types)
+                            ORDER BY next_attempt_at
                             LIMIT :limit
                             FOR UPDATE SKIP LOCKED
                         ), claimed AS (
                             UPDATE jobs SET status = 'RUNNING', updated_at = now(),
                                 fencing_token = fencing_token + 1,
+                                attempts = attempts + 1,
                                 lease_expires_at = now() + :leaseMillis * interval '1 millisecond'
                             FROM due WHERE jobs.id = due.id
-                            RETURNING jobs.id, jobs.fencing_token, jobs.type, jobs.payload
+                            RETURNING jobs.id, jobs.fencing_token, jobs.attempts, jobs.timeout_seconds,
+                                      jobs.type, jobs.payload
                         ), started AS (
                             INSERT INTO job_executions (id, job_id, node_id)
                             SELECT gen_random_uuid(), id, :nodeId FROM claimed
                             RETURNING id, job_id
                         )
                         SELECT claimed.id AS job_id, started.id AS execution_id,
-                               claimed.fencing_token, claimed.type, claimed.payload
+                               claimed.fencing_token, claimed.attempts, claimed.timeout_seconds,
+                               claimed.type, claimed.payload
                         FROM claimed JOIN started ON started.job_id = claimed.id
                         """)
                 .param("types", types.toArray(String[]::new))
@@ -59,6 +63,8 @@ class ExecutionRepository {
                         rs.getObject("job_id", UUID.class),
                         rs.getObject("execution_id", UUID.class),
                         rs.getLong("fencing_token"),
+                        rs.getInt("attempts"),
+                        rs.getInt("timeout_seconds"),
                         rs.getString("type"),
                         rs.getString("payload")))
                 .list();
@@ -79,41 +85,59 @@ class ExecutionRepository {
                 .list());
     }
 
+    /** Returns the ids of those running jobs that a client has asked to cancel. */
+    Set<UUID> findCancelRequested(Collection<ClaimedJob> claimed) {
+        return new HashSet<>(jdbc.sql("""
+                        SELECT id FROM jobs
+                        WHERE id = ANY (CAST(:ids AS uuid[])) AND status = 'RUNNING' AND cancel_requested
+                        """)
+                .param("ids", claimed.stream().map(job -> job.jobId().toString()).toArray(String[]::new))
+                .query(UUID.class)
+                .list());
+    }
+
     /**
-     * Records the result of an execution on both the job and the execution.
+     * Records how an execution ended and decides what happens to its job. An interrupted execution does
+     * not count as an attempt. Like every other statement here, this locks the job before its execution
+     * to avoid deadlocks.
      *
-     * @return false if the job no longer belongs to this claim, in which case nothing is changed
+     * @param retryDelay how long to wait before the next attempt, if there is one
+     * @return the job's new status, or empty if the job no longer belongs to this claim, in which case
+     *     nothing is changed
      */
-    boolean finish(ClaimedJob job, ExecutionStatus status, String error) {
-        return endExecution(job, JobStatus.valueOf(status.name()), status, error);
-    }
-
-    /** Gives an unfinished job back so that any node can run it. Returns false like {@link #finish}. */
-    boolean release(ClaimedJob job, String reason) {
-        return endExecution(job, JobStatus.PENDING, ExecutionStatus.INTERRUPTED, reason);
-    }
-
-    // Like every other statement here, this locks the job before its execution to avoid deadlocks.
-    private boolean endExecution(ClaimedJob job, JobStatus jobStatus, ExecutionStatus executionStatus, String error) {
+    Optional<JobStatus> finish(ClaimedJob job, ExecutionStatus outcome, String error, Duration retryDelay) {
         return jdbc.sql("""
                         WITH job AS (
-                            UPDATE jobs SET status = :jobStatus, lease_expires_at = NULL, updated_at = now()
+                            UPDATE jobs SET lease_expires_at = NULL, updated_at = now(),
+                                status = CASE
+                                    WHEN :outcome = 'SUCCEEDED' THEN 'SUCCEEDED'
+                                    WHEN :outcome = 'CANCELLED' OR cancel_requested THEN 'CANCELLED'
+                                    WHEN :outcome = 'INTERRUPTED' OR attempts < max_attempts THEN 'PENDING'
+                                    ELSE 'DEAD' END,
+                                attempts = CASE WHEN :outcome = 'INTERRUPTED' THEN attempts - 1 ELSE attempts END,
+                                next_attempt_at = now() + :delayMillis * interval '1 millisecond'
                             WHERE id = :jobId AND fencing_token = :token AND status = 'RUNNING'
-                            RETURNING id
+                            RETURNING id, status
+                        ), execution AS (
+                            UPDATE job_executions SET status = :outcome, error = :error, finished_at = now()
+                            FROM job WHERE job_executions.id = :executionId
                         )
-                        UPDATE job_executions SET status = :executionStatus, error = :error, finished_at = now()
-                        FROM job WHERE job_executions.id = :executionId
+                        SELECT status FROM job
                         """)
-                .param("jobStatus", jobStatus.name())
+                .param("outcome", outcome.name())
+                .param("delayMillis", retryDelay.toMillis())
                 .param("jobId", job.jobId())
                 .param("token", job.fencingToken())
-                .param("executionStatus", executionStatus.name())
                 .param("error", error)
                 .param("executionId", job.executionId())
-                .update() == 1;
+                .query((rs, rowNum) -> JobStatus.valueOf(rs.getString("status")))
+                .optional();
     }
 
-    /** Makes up to 100 running jobs whose lease has expired pending again, and returns how many. */
+    /**
+     * Ends up to 100 executions whose lease has expired, and returns how many. Their jobs are due again
+     * at once unless they are out of attempts, which stops a job that crashes every node it runs on.
+     */
     int recoverExpired() {
         return jdbc.sql("""
                         WITH expired AS (
@@ -123,7 +147,11 @@ class ExecutionRepository {
                             LIMIT 100
                             FOR UPDATE SKIP LOCKED
                         ), recovered AS (
-                            UPDATE jobs SET status = 'PENDING', lease_expires_at = NULL, updated_at = now()
+                            UPDATE jobs SET lease_expires_at = NULL, updated_at = now(),
+                                status = CASE
+                                    WHEN cancel_requested THEN 'CANCELLED'
+                                    WHEN attempts < max_attempts THEN 'PENDING'
+                                    ELSE 'DEAD' END
                             FROM expired WHERE jobs.id = expired.id
                             RETURNING jobs.id
                         )

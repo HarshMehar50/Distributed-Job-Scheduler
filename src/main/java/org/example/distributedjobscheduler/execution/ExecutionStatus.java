@@ -4,8 +4,10 @@ public enum ExecutionStatus {
     RUNNING,
     SUCCEEDED,
     FAILED,
-    /** The node stopped renewing its lease, usually because it crashed. The job runs again. */
+    TIMED_OUT,
+    CANCELLED,
+    /** The node stopped renewing its lease, usually because it crashed. */
     LOST,
-    /** The node gave the job up, usually because it was shutting down. The job runs again. */
+    /** The node gave the job up, usually because it was shutting down. Does not count as an attempt. */
     INTERRUPTED
 }

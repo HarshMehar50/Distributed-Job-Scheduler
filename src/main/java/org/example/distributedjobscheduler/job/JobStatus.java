@@ -1,5 +1,11 @@
 package org.example.distributedjobscheduler.job;
 
 public enum JobStatus {
-    PENDING, RUNNING, SUCCEEDED, FAILED
+    /** Waiting for its first run or for a retry. */
+    PENDING,
+    RUNNING,
+    SUCCEEDED,
+    /** The dead-letter state: every attempt failed. Runs again only if it is replayed. */
+    DEAD,
+    CANCELLED
 }

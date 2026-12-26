@@ -2,16 +2,21 @@ package org.example.distributedjobscheduler.execution;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import org.example.distributedjobscheduler.execution.ActiveJob.Interruption;
+import org.example.distributedjobscheduler.job.JobStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -45,7 +50,7 @@ class JobWorker implements SmartLifecycle {
     private volatile boolean running;
     private Thread poller;
     private ExecutorService workers;
-    private ScheduledExecutorService heartbeats;
+    private ScheduledThreadPoolExecutor timers;
 
     JobWorker(ExecutionRepository executions, NodeRepository nodes, JobHandlerRegistry handlers,
             WorkerProperties properties, JsonMapper json) {
@@ -65,18 +70,22 @@ class JobWorker implements SmartLifecycle {
         ExecutorService pool = Executors.newFixedThreadPool(
                 properties.concurrency(), Thread.ofPlatform().name("job-worker-", 1).factory());
         workers = pool;
-        // Two threads, so leases that run out are noticed even while a heartbeat waits for the database.
-        heartbeats = Executors.newScheduledThreadPool(2, Thread.ofPlatform().name("job-heartbeat-", 1).factory());
+        // Heartbeats and cancellation checks can each block a thread while they wait for the database.
+        // The third one makes sure that timeouts and expired leases are still noticed.
+        timers = new ScheduledThreadPoolExecutor(3, Thread.ofPlatform().name("job-timer-", 1).factory());
+        timers.setRemoveOnCancelPolicy(true);
         long interval = properties.heartbeatInterval().toMillis();
-        heartbeats.scheduleWithFixedDelay(this::heartbeat, 0, interval, TimeUnit.MILLISECONDS);
-        heartbeats.scheduleWithFixedDelay(this::interruptExpired, interval, interval, TimeUnit.MILLISECONDS);
+        long pollInterval = properties.pollInterval().toMillis();
+        timers.scheduleWithFixedDelay(this::heartbeat, 0, interval, TimeUnit.MILLISECONDS);
+        timers.scheduleWithFixedDelay(this::interruptExpired, interval, interval, TimeUnit.MILLISECONDS);
+        timers.scheduleWithFixedDelay(this::interruptCancelled, pollInterval, pollInterval, TimeUnit.MILLISECONDS);
         poller = Thread.ofPlatform().name("job-poller").start(() -> poll(pool));
         log.info("Node {} runs up to {} jobs at once, of types {}", nodeId, properties.concurrency(), handlers.types());
     }
 
     /**
      * Stops claiming, then gives running jobs a limited time to finish. Jobs that do not make it are
-     * interrupted and go back in the queue. Leases are renewed until the end.
+     * interrupted and go back in the queue. Leases are renewed until then.
      */
     @Override
     public synchronized void stop() {
@@ -91,21 +100,21 @@ class JobWorker implements SmartLifecycle {
             workers.shutdown();
             if (!workers.awaitTermination(properties.shutdownTimeout().toMillis(), TimeUnit.MILLISECONDS)) {
                 log.warn("Interrupting {} jobs that are still running after {}", active.size(), properties.shutdownTimeout());
-                active.values().forEach(ActiveJob::interrupt);
+                active.values().forEach(job -> job.interrupt(Interruption.SHUTDOWN));
                 if (!workers.awaitTermination(INTERRUPT_GRACE_SECONDS, TimeUnit.SECONDS)) {
                     // Not released: they may still be doing work. Another node takes over once the lease expires.
                     log.warn("{} jobs ignored the interrupt", active.size());
                 }
             }
         } catch (InterruptedException e) {
-            active.values().forEach(ActiveJob::interrupt);
+            active.values().forEach(job -> job.interrupt(Interruption.SHUTDOWN));
             Thread.currentThread().interrupt();
         } finally {
-            heartbeats.shutdownNow();
+            timers.shutdownNow();
         }
         try {
             // A heartbeat that is still under way would mark the node as alive again.
-            heartbeats.awaitTermination(INTERRUPT_GRACE_SECONDS, TimeUnit.SECONDS);
+            timers.awaitTermination(INTERRUPT_GRACE_SECONDS, TimeUnit.SECONDS);
             nodes.markStopped(nodeId);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -183,7 +192,7 @@ class JobWorker implements SmartLifecycle {
     }
 
     private void renewLeases() {
-        List<ActiveJob> renewing = List.copyOf(active.values());
+        List<ActiveJob> renewing = active.values().stream().filter(ActiveJob::shouldRenewLease).toList();
         if (renewing.isEmpty()) {
             return;
         }
@@ -193,7 +202,7 @@ class JobWorker implements SmartLifecycle {
         for (ActiveJob activeJob : renewing) {
             if (owned.contains(activeJob.job().jobId())) {
                 activeJob.leaseRenewed(leaseEnd);
-            } else if (activeJob.interrupt()) {
+            } else if (activeJob.interrupt(Interruption.LEASE_LOST)) {
                 log.warn("Interrupting job {}: it no longer belongs to this node", activeJob.job().jobId());
             }
         }
@@ -202,8 +211,27 @@ class JobWorker implements SmartLifecycle {
     /** If this node cannot reach the database, others may already have taken its jobs over. */
     private void interruptExpired() {
         for (ActiveJob activeJob : active.values()) {
-            if (activeJob.leaseExpired() && activeJob.interrupt()) {
+            if (activeJob.leaseExpired() && activeJob.interrupt(Interruption.LEASE_LOST)) {
                 log.warn("Interrupting job {}: its lease could not be renewed in time", activeJob.job().jobId());
+            }
+        }
+    }
+
+    private void interruptCancelled() {
+        List<ActiveJob> checking = List.copyOf(active.values());
+        if (checking.isEmpty()) {
+            return;
+        }
+        try {
+            Set<UUID> cancelled = executions.findCancelRequested(checking.stream().map(ActiveJob::job).toList());
+            for (ActiveJob activeJob : checking) {
+                if (cancelled.contains(activeJob.job().jobId())) {
+                    activeJob.interrupt(Interruption.CANCELLED);
+                }
+            }
+        } catch (RuntimeException e) {
+            if (running) {
+                log.error("Could not check for cancelled jobs, trying again in {}", properties.pollInterval(), e);
             }
         }
     }
@@ -220,28 +248,29 @@ class JobWorker implements SmartLifecycle {
             long start = System.nanoTime();
             Throwable failure = null;
             activeJob.handlerStarts();
+            Future<?> timeout = timers.schedule(
+                    () -> activeJob.interrupt(Interruption.TIMEOUT), job.timeoutSeconds(), TimeUnit.SECONDS);
             try {
                 handlers.get(job.type()).handle(new JobContext(
                         job.jobId(), job.executionId(), job.fencingToken(), json.readTree(job.payload())));
             } catch (Throwable e) {
                 failure = e;
             }
-            boolean interrupted = activeJob.handlerEnds();
+            Interruption interruption = activeJob.handlerEnds();
+            timeout.cancel(false);
             long millis = (System.nanoTime() - start) / 1_000_000;
 
-            boolean saved;
-            if (failure == null) {
-                saved = executions.finish(job, ExecutionStatus.SUCCEEDED, null);
-                log.info("Job of type {} succeeded in {} ms", job.type(), millis);
-            } else if (interrupted) {
-                saved = executions.release(job, "The node gave the job up: " + describe(failure));
-                log.warn("Job of type {} was interrupted after {} ms", job.type(), millis);
-            } else {
-                log.warn("Job of type {} failed after {} ms", job.type(), millis, failure);
-                saved = executions.finish(job, ExecutionStatus.FAILED, describe(failure));
+            ExecutionStatus outcome = outcome(failure, interruption);
+            Optional<JobStatus> jobStatus = executions.finish(job, outcome, describe(failure, interruption, job),
+                    retryDelay(outcome, job));
+            if (outcome == ExecutionStatus.FAILED) {
+                log.warn("Attempt {} of job type {} failed", job.attempt(), job.type(), failure);
             }
-            if (!saved) {
-                log.warn("Result rejected: the job no longer belongs to this node");
+            if (jobStatus.isPresent()) {
+                log.info("Attempt {} of job type {} ended {} after {} ms, job is now {}",
+                        job.attempt(), job.type(), outcome, millis, jobStatus.get());
+            } else {
+                log.warn("Result {} rejected: the job no longer belongs to this node", outcome);
             }
         } catch (RuntimeException e) {
             log.error("Could not save the job's result, so it will run again once its lease expires", e);
@@ -250,9 +279,33 @@ class JobWorker implements SmartLifecycle {
         }
     }
 
-    private static String describe(Throwable e) {
+    /** A handler that completes counts as succeeded, even if it was interrupted just before. */
+    private static ExecutionStatus outcome(Throwable failure, Interruption interruption) {
+        if (failure == null) {
+            return ExecutionStatus.SUCCEEDED;
+        }
+        return interruption == null ? ExecutionStatus.FAILED : interruption.outcome;
+    }
+
+    private Duration retryDelay(ExecutionStatus outcome, ClaimedJob job) {
+        return outcome == ExecutionStatus.FAILED || outcome == ExecutionStatus.TIMED_OUT
+                ? properties.retryDelay(job.attempt())
+                : Duration.ZERO;
+    }
+
+    private static String describe(Throwable failure, Interruption interruption, ClaimedJob job) {
+        if (failure == null) {
+            return null;
+        }
+        String reason = switch (interruption) {
+            case null -> "";
+            case TIMEOUT -> "Timed out after " + job.timeoutSeconds() + " s: ";
+            case CANCELLED -> "Cancelled: ";
+            case LEASE_LOST -> "The node lost its lease: ";
+            case SHUTDOWN -> "The node shut down: ";
+        };
         // Postgres text cannot contain the null character.
-        String error = e.toString().replace("\u0000", "");
+        String error = (reason + failure).replace("\u0000", "");
         return error.length() <= MAX_ERROR_LENGTH ? error : error.substring(0, MAX_ERROR_LENGTH);
     }
 

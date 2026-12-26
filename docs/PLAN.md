@@ -14,8 +14,8 @@
 |---|---|---|---|
 | **1. Foundation and job API** | Postgres, Flyway, Docker Compose, Testcontainers, CI; `jobs` table, create/get/list endpoints, run now or at a set time, idempotency key | Submitting the same key twice creates one job, and CI passes | Done |
 | **2. Job execution** | `SKIP LOCKED` claiming, worker pool, Java handler registry, execution history, job IDs in logs | Two pollers and 1,000 jobs: each job is claimed once | Done |
-| **3. Crash recovery** | Node registry, leases, heartbeats, expired-lease reaper, fencing tokens, graceful shutdown | Killing a node mid-job makes another finish it, and the old node's late result is rejected | Built and tested locally; CI runs when the PR is opened |
-| **4. Failure handling** | Retries with backoff and jitter, timeouts, cancellation, dead-letter state and replay | A failing job retries on schedule, lands in dead-letter, and can be replayed | Not started |
+| **3. Crash recovery** | Node registry, leases, heartbeats, expired-lease reaper, fencing tokens, graceful shutdown | Killing a node mid-job makes another finish it, and the old node's late result is rejected | Done |
+| **4. Failure handling** | Retries with backoff and jitter, timeouts, cancellation, dead-letter state and replay | A failing job retries on schedule, lands in dead-letter, and can be replayed | Built and tested locally; CI runs when the PR is opened |
 | **5. Recurring jobs** | Cron schedules, time zones, pause/resume, missed-run and overlap policies | Three nodes create exactly one job per cron tick | Not started |
 | **6. Flow control, HTTP jobs and security** | Named queues, priorities, concurrency limits; HTTP callbacks, request signing, SSRF protection, API keys | Limits hold across all nodes, and unsafe callback targets are refused | Not started |
 | **7. Operations and scale proof** | Metrics, Grafana, health checks, dashboard, multi-node load and node-kill tests, README | Load test results are published, with no lost jobs | Not started |
@@ -41,8 +41,10 @@ docker compose up -d --wait
 
 | Endpoint | Behaviour |
 |---|---|
-| `POST /jobs` | Body: `type`, optional `payload` (JSON object) and `runAt` (ISO time with offset; default now). Returns 201 |
+| `POST /jobs` | Body: `type`, optional `payload` (JSON object) `runAt` (ISO time with offset; default now), `maxAttempts` (1-100, default 5) and `timeoutSeconds` (per attempt, default 3600). Returns 201 |
 | `GET /jobs/{id}` | One job, or 404 |
+| `POST /jobs/{id}/cancel` | 200 if cancelled, 202 if running (its node is asked to stop it), 409 if already ended |
+| `POST /jobs/{id}/replay` | Puts a `DEAD` job back in the queue with all its attempts; 409 for other jobs |
 | `GET /jobs?status=&type=&limit=&before=` | Newest first, `limit` 1-200 (default 50). Pass `nextBefore` as `before` for the next page |
 
 Send an `Idempotency-Key` header to make `POST /jobs` safe to retry: the same request returns the
@@ -62,7 +64,6 @@ logs its payload. `GET /jobs/{id}/executions` lists a job's runs, oldest first.
 | `scheduler.worker.poll-interval` | 1s | How often an idle node checks for due jobs |
 
 - A node only claims types it has a handler for. Other types stay `PENDING`.
-- A failed job is final until retries arrive in PR 4.
 
 ## Crash recovery
 
@@ -83,4 +84,20 @@ dies, the lease expires and any other node puts the job back in the queue.
 - **Execution statuses:** `LOST` means the lease expired, `INTERRUPTED` that the node gave the job up.
 - `GET /nodes` lists nodes seen in the last week as `ALIVE`, `DEAD` or `STOPPED`.
 - The built-in `sleep` type (payload `{"millis": 5000}`) is there for trying this out.
-- A job that crashes its node every time is retried forever until PR 4 limits attempts.
+
+## Failure handling
+
+A failed or timed-out attempt is retried until `maxAttempts` is used up. The job then becomes `DEAD`,
+the dead-letter state: `GET /jobs?status=DEAD` lists those jobs, and replay runs one again.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `scheduler.worker.retry-base-delay` | 5s | Wait after the first failure. Doubles with each attempt |
+| `scheduler.worker.retry-max-delay` | 1h | Upper limit for the wait |
+
+- **Jitter:** the actual wait is between half and all of the calculated delay.
+- **Attempts:** failures, timeouts and lost leases count. Interruptions by a normal stop do not.
+- **Timeouts and cancellation** interrupt the handler. If it finishes anyway, the job counts as
+  succeeded. If it ignores the interrupt, its lease is no longer renewed, so the job can run elsewhere
+  while the old handler still occupies its worker thread.
+- **Cancelled jobs** are never retried and cannot be replayed.

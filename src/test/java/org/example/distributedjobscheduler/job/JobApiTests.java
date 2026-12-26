@@ -83,6 +83,8 @@ class JobApiTests {
     @ParameterizedTest
     @ValueSource(strings = {
             "{\"type\":\"other\"}",
+            "{\"type\":\"email\",\"maxAttempts\":2}",
+            "{\"type\":\"email\",\"timeoutSeconds\":2}",
             "{\"type\":\"email\",\"payload\":{\"a\":1}}",
             "{\"type\":\"email\",\"runAt\":\"2030-01-01T00:00:00Z\"}"})
     void sameKeyWithDifferentRequestIsRejected(String different) {
@@ -139,6 +141,9 @@ class JobApiTests {
             "{\"type\":\"email\",\"payload\":{\"a\":\"\\u0000\"}}",
             "{\"type\":\"email\",\"payload\":{\"a\":1e999999}}",
             "{\"type\":\"email\",\"runAt\":\"tomorrow\"}",
+            "{\"type\":\"email\",\"maxAttempts\":0}",
+            "{\"type\":\"email\",\"maxAttempts\":101}",
+            "{\"type\":\"email\",\"timeoutSeconds\":0}",
             "{\"type\":\"email\",\"runAt\":\"+999999999-01-01T00:00:00Z\"}",
             "{\"type\":\"email\",\"run_at\":\"2030-01-01T00:00:00Z\"}",
             "not json"})
