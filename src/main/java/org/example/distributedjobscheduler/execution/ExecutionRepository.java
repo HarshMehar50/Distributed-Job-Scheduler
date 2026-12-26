@@ -2,10 +2,14 @@ package org.example.distributedjobscheduler.execution;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.OffsetDateTime;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import org.example.distributedjobscheduler.job.JobStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -19,11 +23,12 @@ class ExecutionRepository {
     }
 
     /**
-     * Marks up to {@code limit} due jobs of the given types as running and records an execution for
-     * each. It is one statement, so it happens completely or not at all. SKIP LOCKED makes nodes that
-     * claim at the same time pass over each other's rows instead of waiting or claiming them twice.
+     * Marks up to {@code limit} due jobs of the given types as running, leases them to this node and
+     * records an execution for each. It is one statement, so it happens completely or not at all. SKIP
+     * LOCKED makes nodes that claim at the same time pass over each other's rows instead of waiting or
+     * claiming them twice.
      */
-    List<ClaimedJob> claim(String nodeId, Set<String> types, int limit) {
+    List<ClaimedJob> claim(String nodeId, Set<String> types, int limit, Duration lease) {
         return jdbc.sql("""
                         WITH due AS (
                             SELECT id FROM jobs
@@ -32,42 +37,101 @@ class ExecutionRepository {
                             LIMIT :limit
                             FOR UPDATE SKIP LOCKED
                         ), claimed AS (
-                            UPDATE jobs SET status = 'RUNNING', updated_at = now()
+                            UPDATE jobs SET status = 'RUNNING', updated_at = now(),
+                                fencing_token = fencing_token + 1,
+                                lease_expires_at = now() + :leaseMillis * interval '1 millisecond'
                             FROM due WHERE jobs.id = due.id
-                            RETURNING jobs.id, jobs.type, jobs.payload
+                            RETURNING jobs.id, jobs.fencing_token, jobs.type, jobs.payload
                         ), started AS (
                             INSERT INTO job_executions (id, job_id, node_id)
                             SELECT gen_random_uuid(), id, :nodeId FROM claimed
                             RETURNING id, job_id
                         )
-                        SELECT claimed.id AS job_id, started.id AS execution_id, claimed.type, claimed.payload
+                        SELECT claimed.id AS job_id, started.id AS execution_id,
+                               claimed.fencing_token, claimed.type, claimed.payload
                         FROM claimed JOIN started ON started.job_id = claimed.id
                         """)
                 .param("types", types.toArray(String[]::new))
                 .param("limit", limit)
+                .param("leaseMillis", lease.toMillis())
                 .param("nodeId", nodeId)
                 .query((rs, rowNum) -> new ClaimedJob(
                         rs.getObject("job_id", UUID.class),
                         rs.getObject("execution_id", UUID.class),
+                        rs.getLong("fencing_token"),
                         rs.getString("type"),
                         rs.getString("payload")))
                 .list();
     }
 
-    /** Records the result of an execution on both the execution and its job. */
-    void finish(ClaimedJob job, ExecutionStatus status, String error) {
-        jdbc.sql("""
-                        WITH finished AS (
-                            UPDATE job_executions SET status = :status, error = :error, finished_at = now()
-                            WHERE id = :executionId AND status = 'RUNNING'
-                            RETURNING job_id
-                        )
-                        UPDATE jobs SET status = :status, updated_at = now()
-                        FROM finished WHERE jobs.id = finished.job_id
+    /** Extends the leases of these jobs and returns the ids of those this claim still owns. */
+    Set<UUID> renewLeases(Collection<ClaimedJob> claimed, Duration lease) {
+        return new HashSet<>(jdbc.sql("""
+                        UPDATE jobs SET lease_expires_at = now() + :leaseMillis * interval '1 millisecond'
+                        FROM unnest(CAST(:ids AS uuid[]), CAST(:tokens AS bigint[])) AS mine (id, token)
+                        WHERE jobs.id = mine.id AND jobs.fencing_token = mine.token AND jobs.status = 'RUNNING'
+                        RETURNING jobs.id
                         """)
-                .param("status", status.name())
+                .param("leaseMillis", lease.toMillis())
+                .param("ids", claimed.stream().map(job -> job.jobId().toString()).toArray(String[]::new))
+                .param("tokens", claimed.stream().map(ClaimedJob::fencingToken).toArray(Long[]::new))
+                .query(UUID.class)
+                .list());
+    }
+
+    /**
+     * Records the result of an execution on both the job and the execution.
+     *
+     * @return false if the job no longer belongs to this claim, in which case nothing is changed
+     */
+    boolean finish(ClaimedJob job, ExecutionStatus status, String error) {
+        return endExecution(job, JobStatus.valueOf(status.name()), status, error);
+    }
+
+    /** Gives an unfinished job back so that any node can run it. Returns false like {@link #finish}. */
+    boolean release(ClaimedJob job, String reason) {
+        return endExecution(job, JobStatus.PENDING, ExecutionStatus.INTERRUPTED, reason);
+    }
+
+    // Like every other statement here, this locks the job before its execution to avoid deadlocks.
+    private boolean endExecution(ClaimedJob job, JobStatus jobStatus, ExecutionStatus executionStatus, String error) {
+        return jdbc.sql("""
+                        WITH job AS (
+                            UPDATE jobs SET status = :jobStatus, lease_expires_at = NULL, updated_at = now()
+                            WHERE id = :jobId AND fencing_token = :token AND status = 'RUNNING'
+                            RETURNING id
+                        )
+                        UPDATE job_executions SET status = :executionStatus, error = :error, finished_at = now()
+                        FROM job WHERE job_executions.id = :executionId
+                        """)
+                .param("jobStatus", jobStatus.name())
+                .param("jobId", job.jobId())
+                .param("token", job.fencingToken())
+                .param("executionStatus", executionStatus.name())
                 .param("error", error)
                 .param("executionId", job.executionId())
+                .update() == 1;
+    }
+
+    /** Makes up to 100 running jobs whose lease has expired pending again, and returns how many. */
+    int recoverExpired() {
+        return jdbc.sql("""
+                        WITH expired AS (
+                            SELECT id FROM jobs
+                            WHERE status = 'RUNNING' AND lease_expires_at < now()
+                            ORDER BY lease_expires_at
+                            LIMIT 100
+                            FOR UPDATE SKIP LOCKED
+                        ), recovered AS (
+                            UPDATE jobs SET status = 'PENDING', lease_expires_at = NULL, updated_at = now()
+                            FROM expired WHERE jobs.id = expired.id
+                            RETURNING jobs.id
+                        )
+                        UPDATE job_executions
+                        SET status = 'LOST', error = 'The node stopped renewing its lease', finished_at = now()
+                        FROM recovered
+                        WHERE job_executions.job_id = recovered.id AND job_executions.status = 'RUNNING'
+                        """)
                 .update();
     }
 
