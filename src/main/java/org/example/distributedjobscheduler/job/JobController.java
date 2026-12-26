@@ -43,20 +43,20 @@ class JobController {
             @Pattern(regexp = "[!-~]{1,255}", message = "must be 1-255 printable ASCII characters without spaces")
             String idempotencyKey) {
         String payload = request.payload() == null ? "{}" : request.payload().toString();
-        Instant runAt = normalize(request.runAt());
+        NewJob job = new NewJob(request.type(), payload, normalize(request.runAt()),
+                request.maxAttempts(), request.timeoutSeconds(), idempotencyKey);
 
         Optional<Job> created;
         try {
-            created = jobs.insert(request.type(), payload, runAt, idempotencyKey);
+            created = jobs.insert(job);
         } catch (DataIntegrityViolationException e) {
             // Valid JSON that jsonb cannot store, such as a \u0000 character or an enormous number.
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "The payload contains a value that cannot be stored", e);
         }
         if (created.isPresent()) {
-            Job job = created.get();
-            return ResponseEntity.created(URI.create("/jobs/" + job.id())).body(job);
+            return ResponseEntity.created(URI.create("/jobs/" + created.get().id())).body(created.get());
         }
-        return jobs.findByIdenticalRequest(request.type(), payload, runAt, idempotencyKey)
+        return jobs.findByIdenticalRequest(job)
                 .map(ResponseEntity::ok)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT,
                         "This Idempotency-Key was already used for a different request"));
@@ -84,6 +84,28 @@ class JobController {
         }
         List<Job> page = found.subList(0, limit);
         return new JobPage(page, page.getLast().id());
+    }
+
+    /**
+     * Returns 200 once the job is cancelled, or 202 if it is running: its node is then asked to stop it,
+     * but it may still finish first.
+     */
+    @PostMapping("/{id}/cancel")
+    ResponseEntity<Job> cancel(@PathVariable UUID id) {
+        Job job = jobs.cancel(id).orElseGet(() -> get(id));
+        return switch (job.status()) {
+            case CANCELLED -> ResponseEntity.ok(job);
+            case SUCCEEDED, DEAD -> throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "The job has already ended with status " + job.status());
+            case PENDING, RUNNING -> ResponseEntity.accepted().body(job);
+        };
+    }
+
+    /** Puts a dead job back in the queue. */
+    @PostMapping("/{id}/replay")
+    Job replay(@PathVariable UUID id) {
+        return jobs.replay(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT,
+                "Only DEAD jobs can be replayed, but this one is " + get(id).status()));
     }
 
     /** Postgres stores microseconds, so finer precision is dropped to keep repeated requests comparable. */

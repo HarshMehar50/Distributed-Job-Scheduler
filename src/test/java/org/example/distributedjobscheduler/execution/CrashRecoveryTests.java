@@ -13,8 +13,10 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.example.distributedjobscheduler.IntegrationTest;
+import org.example.distributedjobscheduler.execution.ActiveJob.Interruption;
 import org.example.distributedjobscheduler.job.JobRepository;
 import org.example.distributedjobscheduler.job.JobStatus;
+import org.example.distributedjobscheduler.job.NewJob;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -68,8 +70,7 @@ class CrashRecoveryTests {
         JobWorker survivor = startWorker(Duration.ofSeconds(5), context -> tokens.add(context.fencingToken()));
         awaitStatus(id, JobStatus.SUCCEEDED);
 
-        assertThat(executions.finish(deadClaim, ExecutionStatus.FAILED, "late")).isFalse();
-        assertThat(executions.release(deadClaim, "late")).isFalse();
+        assertThat(executions.finish(deadClaim, ExecutionStatus.FAILED, "late", Duration.ZERO)).isEmpty();
         assertThat(executions.renewLeases(List.of(deadClaim), LEASE)).isEmpty();
         assertThat(status(id)).isEqualTo(JobStatus.SUCCEEDED);
         assertThat(tokens).containsExactly(deadClaim.fencingToken() + 1);
@@ -89,9 +90,10 @@ class CrashRecoveryTests {
         });
         ClaimedJob newClaim = executions.claim("new", Set.of("work"), 1, Duration.ofMinutes(1)).getFirst();
 
-        assertThat(executions.finish(oldClaim, ExecutionStatus.SUCCEEDED, null)).isFalse();
+        assertThat(executions.finish(oldClaim, ExecutionStatus.SUCCEEDED, null, Duration.ZERO)).isEmpty();
         assertThat(status(id)).isEqualTo(JobStatus.RUNNING);
-        assertThat(executions.finish(newClaim, ExecutionStatus.SUCCEEDED, null)).isTrue();
+        assertThat(executions.finish(newClaim, ExecutionStatus.SUCCEEDED, null, Duration.ZERO))
+                .contains(JobStatus.SUCCEEDED);
         assertThat(status(id)).isEqualTo(JobStatus.SUCCEEDED);
     }
 
@@ -151,6 +153,7 @@ class CrashRecoveryTests {
         worker.stop();
 
         assertThat(status(id)).isEqualTo(JobStatus.PENDING);
+        assertThat(jobs.findById(id).orElseThrow().attempts()).isZero();
         assertThat(executions.findByJobId(id)).singleElement()
                 .extracting(JobExecution::status).isEqualTo(ExecutionStatus.INTERRUPTED);
         startWorker(Duration.ofSeconds(5), context -> {
@@ -180,14 +183,14 @@ class CrashRecoveryTests {
 
     @Test
     void interruptDoesNotLeakIntoTheNextJobOfTheThread() {
-        ActiveJob activeJob = new ActiveJob(new ClaimedJob(UUID.randomUUID(), UUID.randomUUID(), 1, "work", "{}"), 0);
+        ActiveJob activeJob = new ActiveJob(new ClaimedJob(UUID.randomUUID(), UUID.randomUUID(), 1, 1, 60, "work", "{}"), 0);
         activeJob.handlerStarts();
-        assertThat(activeJob.interrupt()).isTrue();
+        assertThat(activeJob.interrupt(Interruption.TIMEOUT)).isTrue();
 
-        assertThat(activeJob.handlerEnds()).isTrue();
+        assertThat(activeJob.handlerEnds()).isEqualTo(Interruption.TIMEOUT);
 
         assertThat(Thread.currentThread().isInterrupted()).isFalse();
-        assertThat(activeJob.interrupt()).isFalse();
+        assertThat(activeJob.interrupt(Interruption.TIMEOUT)).isFalse();
         assertThat(Thread.currentThread().isInterrupted()).isFalse();
     }
 
@@ -226,14 +229,15 @@ class CrashRecoveryTests {
             }
         };
         JobWorker worker = new JobWorker(executions, nodes, new JobHandlerRegistry(List.of(handler)),
-                new WorkerProperties(2, Duration.ofMillis(50), LEASE, shutdownTimeout), json);
+                new WorkerProperties(2, Duration.ofMillis(50), LEASE, shutdownTimeout,
+                        Duration.ofMillis(100), Duration.ofSeconds(1)), json);
         started.add(worker);
         worker.start();
         return worker;
     }
 
     private UUID createJob() {
-        return jobs.insert("work", "{}", null, null).orElseThrow().id();
+        return jobs.insert(new NewJob("work", "{}", null, 5, 60, null)).orElseThrow().id();
     }
 
     private JobStatus status(UUID id) {

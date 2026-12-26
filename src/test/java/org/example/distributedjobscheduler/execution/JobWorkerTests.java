@@ -18,6 +18,7 @@ import org.example.distributedjobscheduler.IntegrationTest;
 import org.example.distributedjobscheduler.job.Job;
 import org.example.distributedjobscheduler.job.JobRepository;
 import org.example.distributedjobscheduler.job.JobStatus;
+import org.example.distributedjobscheduler.job.NewJob;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -90,7 +91,7 @@ class JobWorkerTests {
         }));
 
         UUID failing = createJob("fail", null);
-        awaitStatus(failing, JobStatus.FAILED);
+        awaitStatus(failing, JobStatus.DEAD);
         UUID working = createJob("ok", null);
         awaitStatus(working, JobStatus.SUCCEEDED);
 
@@ -110,7 +111,7 @@ class JobWorkerTests {
             seen.put("executionId", MDC.get("executionId"));
         }));
 
-        UUID id = jobs.insert("inspect", "{\"n\":7}", null, null).orElseThrow().id();
+        UUID id = jobs.insert(new NewJob("inspect", "{\"n\":7}", null, 1, 60, null)).orElseThrow().id();
         awaitStatus(id, JobStatus.SUCCEEDED);
 
         assertThat(seen).containsEntry("payload", "7").containsEntry("jobId", id.toString())
@@ -194,14 +195,15 @@ class JobWorkerTests {
 
     private JobWorker startWorker(int concurrency, JobHandler... handlers) {
         JobWorker worker = new JobWorker(executions, nodes, new JobHandlerRegistry(List.of(handlers)),
-                new WorkerProperties(concurrency, Duration.ofMillis(50), Duration.ofSeconds(30), Duration.ofSeconds(20)), json);
+                new WorkerProperties(concurrency, Duration.ofMillis(50), Duration.ofSeconds(30), Duration.ofSeconds(20),
+                        Duration.ofMillis(100), Duration.ofSeconds(1)), json);
         started.add(worker);
         worker.start();
         return worker;
     }
 
     private UUID createJob(String type, Instant runAt) {
-        return jobs.insert(type, "{}", runAt, null).orElseThrow().id();
+        return jobs.insert(new NewJob(type, "{}", runAt, 1, 60, null)).orElseThrow().id();
     }
 
     private JobStatus status(UUID id) {

@@ -21,19 +21,24 @@ public class JobRepository {
     }
 
     /** Inserts a job, or returns empty if the idempotency key is already used. */
-    public Optional<Job> insert(String type, String payload, Instant runAt, String idempotencyKey) {
+    public Optional<Job> insert(NewJob job) {
         return jdbc.sql("""
-                        INSERT INTO jobs (id, type, payload, run_at, idempotency_key)
+                        INSERT INTO jobs (id, type, payload, run_at, next_attempt_at,
+                                          max_attempts, timeout_seconds, idempotency_key)
                         VALUES (:id, :type, CAST(:payload AS jsonb),
-                                COALESCE(CAST(:runAt AS timestamptz), now()), :key)
+                                COALESCE(CAST(:runAt AS timestamptz), now()),
+                                COALESCE(CAST(:runAt AS timestamptz), now()),
+                                :maxAttempts, :timeoutSeconds, :key)
                         ON CONFLICT (idempotency_key) DO NOTHING
                         RETURNING *
                         """)
                 .param("id", UUID.randomUUID())
-                .param("type", type)
-                .param("payload", payload)
-                .param("runAt", toTimestamp(runAt))
-                .param("key", idempotencyKey)
+                .param("type", job.type())
+                .param("payload", job.payload())
+                .param("runAt", toTimestamp(job.runAt()))
+                .param("maxAttempts", job.maxAttempts())
+                .param("timeoutSeconds", job.timeoutSeconds())
+                .param("key", job.idempotencyKey())
                 .query(JobRepository::mapJob)
                 .optional();
     }
@@ -42,18 +47,50 @@ public class JobRepository {
      * Finds the job created with this key, if it was created by the same request. A request without
      * runAt stores the same now() in run_at and created_at, which is how it is recognised here.
      */
-    public Optional<Job> findByIdenticalRequest(String type, String payload, Instant runAt, String idempotencyKey) {
+    public Optional<Job> findByIdenticalRequest(NewJob job) {
         return jdbc.sql("""
                         SELECT * FROM jobs
                         WHERE idempotency_key = :key
                           AND type = :type
                           AND payload = CAST(:payload AS jsonb)
                           AND run_at = COALESCE(CAST(:runAt AS timestamptz), created_at)
+                          AND max_attempts = :maxAttempts
+                          AND timeout_seconds = :timeoutSeconds
                         """)
-                .param("key", idempotencyKey)
-                .param("type", type)
-                .param("payload", payload)
-                .param("runAt", toTimestamp(runAt))
+                .param("key", job.idempotencyKey())
+                .param("type", job.type())
+                .param("payload", job.payload())
+                .param("runAt", toTimestamp(job.runAt()))
+                .param("maxAttempts", job.maxAttempts())
+                .param("timeoutSeconds", job.timeoutSeconds())
+                .query(JobRepository::mapJob)
+                .optional();
+    }
+
+    /**
+     * Cancels a pending job, or asks the node that runs it to stop it. Returns empty if there is no
+     * such job or it has already ended.
+     */
+    public Optional<Job> cancel(UUID id) {
+        return jdbc.sql("""
+                        UPDATE jobs SET cancel_requested = true, updated_at = now(),
+                            status = CASE WHEN status = 'PENDING' THEN 'CANCELLED' ELSE status END
+                        WHERE id = :id AND status IN ('PENDING', 'RUNNING')
+                        RETURNING *
+                        """)
+                .param("id", id)
+                .query(JobRepository::mapJob)
+                .optional();
+    }
+
+    /** Makes a dead job due now with all its attempts back. Returns empty if the job is not dead. */
+    public Optional<Job> replay(UUID id) {
+        return jdbc.sql("""
+                        UPDATE jobs SET status = 'PENDING', attempts = 0, next_attempt_at = now(), updated_at = now()
+                        WHERE id = :id AND status = 'DEAD'
+                        RETURNING *
+                        """)
+                .param("id", id)
                 .query(JobRepository::mapJob)
                 .optional();
     }
@@ -89,12 +126,18 @@ public class JobRepository {
     }
 
     private static Job mapJob(ResultSet rs, int rowNum) throws SQLException {
+        JobStatus status = JobStatus.valueOf(rs.getString("status"));
         return new Job(
                 rs.getObject("id", UUID.class),
                 rs.getString("type"),
                 rs.getString("payload"),
-                JobStatus.valueOf(rs.getString("status")),
+                status,
                 rs.getObject("run_at", OffsetDateTime.class).toInstant(),
+                status == JobStatus.PENDING ? rs.getObject("next_attempt_at", OffsetDateTime.class).toInstant() : null,
+                rs.getInt("attempts"),
+                rs.getInt("max_attempts"),
+                rs.getInt("timeout_seconds"),
+                rs.getBoolean("cancel_requested"),
                 rs.getString("idempotency_key"),
                 rs.getObject("created_at", OffsetDateTime.class).toInstant(),
                 rs.getObject("updated_at", OffsetDateTime.class).toInstant());
