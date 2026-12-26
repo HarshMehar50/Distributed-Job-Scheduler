@@ -38,6 +38,9 @@ class JobWorkerTests {
     ExecutionRepository executions;
 
     @Autowired
+    NodeRepository nodes;
+
+    @Autowired
     JdbcClient jdbc;
 
     @Autowired
@@ -190,8 +193,8 @@ class JobWorkerTests {
     }
 
     private JobWorker startWorker(int concurrency, JobHandler... handlers) {
-        JobWorker worker = new JobWorker(executions, new JobHandlerRegistry(List.of(handlers)),
-                new WorkerProperties(concurrency, Duration.ofMillis(50)), json);
+        JobWorker worker = new JobWorker(executions, nodes, new JobHandlerRegistry(List.of(handlers)),
+                new WorkerProperties(concurrency, Duration.ofMillis(50), Duration.ofSeconds(30), Duration.ofSeconds(20)), json);
         started.add(worker);
         worker.start();
         return worker;

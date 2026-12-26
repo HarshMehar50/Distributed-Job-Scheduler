@@ -13,8 +13,8 @@
 | PR | What it includes | Done when | Status |
 |---|---|---|---|
 | **1. Foundation and job API** | Postgres, Flyway, Docker Compose, Testcontainers, CI; `jobs` table, create/get/list endpoints, run now or at a set time, idempotency key | Submitting the same key twice creates one job, and CI passes | Done |
-| **2. Job execution** | `SKIP LOCKED` claiming, worker pool, Java handler registry, execution history, job IDs in logs | Two pollers and 1,000 jobs: each job is claimed once | Built and tested locally; CI runs when the PR is opened |
-| **3. Crash recovery** | Node registry, leases, heartbeats, expired-lease reaper, fencing tokens, graceful shutdown | Killing a node mid-job makes another finish it, and the old node's late result is rejected | Not started |
+| **2. Job execution** | `SKIP LOCKED` claiming, worker pool, Java handler registry, execution history, job IDs in logs | Two pollers and 1,000 jobs: each job is claimed once | Done |
+| **3. Crash recovery** | Node registry, leases, heartbeats, expired-lease reaper, fencing tokens, graceful shutdown | Killing a node mid-job makes another finish it, and the old node's late result is rejected | Built and tested locally; CI runs when the PR is opened |
 | **4. Failure handling** | Retries with backoff and jitter, timeouts, cancellation, dead-letter state and replay | A failing job retries on schedule, lands in dead-letter, and can be replayed | Not started |
 | **5. Recurring jobs** | Cron schedules, time zones, pause/resume, missed-run and overlap policies | Three nodes create exactly one job per cron tick | Not started |
 | **6. Flow control, HTTP jobs and security** | Named queues, priorities, concurrency limits; HTTP callbacks, request signing, SSRF protection, API keys | Limits hold across all nodes, and unsafe callback targets are refused | Not started |
@@ -63,5 +63,24 @@ logs its payload. `GET /jobs/{id}/executions` lists a job's runs, oldest first.
 
 - A node only claims types it has a handler for. Other types stay `PENDING`.
 - A failed job is final until retries arrive in PR 4.
-- If a node dies mid-job, the job stays `RUNNING` until PR 3 adds recovery. A normal stop gives
-  running jobs 20 seconds to finish, then interrupts them, which records them as failed.
+
+## Crash recovery
+
+A claimed job is leased to its node, and heartbeats renew the lease while the job runs. If the node
+dies, the lease expires and any other node puts the job back in the queue.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `scheduler.worker.lease-duration` | 30s | How long a silent node keeps its jobs. Renewed three times per lease |
+| `scheduler.worker.shutdown-timeout` | 20s | How long running jobs may take to finish on a normal stop |
+
+- **Fencing:** each claim raises the job's `fencing_token`. A result from an older claim is refused.
+  Handlers get the token too, so systems they write to can refuse late writes.
+- **Losing a job:** a node that loses a lease, or cannot renew it in time, interrupts the handler.
+  Handlers should therefore not ignore interrupts.
+- **Normal stop:** the node stops claiming and waits for running jobs. Unfinished ones are
+  interrupted and go back in the queue.
+- **Execution statuses:** `LOST` means the lease expired, `INTERRUPTED` that the node gave the job up.
+- `GET /nodes` lists nodes seen in the last week as `ALIVE`, `DEAD` or `STOPPED`.
+- The built-in `sleep` type (payload `{"millis": 5000}`) is there for trying this out.
+- A job that crashes its node every time is retried forever until PR 4 limits attempts.
