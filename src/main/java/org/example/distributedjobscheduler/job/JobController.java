@@ -44,7 +44,7 @@ class JobController {
             String idempotencyKey) {
         String payload = request.payload() == null ? "{}" : request.payload().toString();
         NewJob job = new NewJob(request.type(), payload, normalize(request.runAt()),
-                request.maxAttempts(), request.timeoutSeconds(), idempotencyKey);
+                request.maxAttempts(), request.timeoutSeconds(), request.queue(), request.priority(), idempotencyKey);
 
         Optional<Job> created;
         try {
@@ -72,6 +72,7 @@ class JobController {
     JobPage list(
             @RequestParam(required = false) JobStatus status,
             @RequestParam(required = false) @Pattern(regexp = "[A-Za-z0-9._-]{1,100}") String type,
+            @RequestParam(required = false) @Pattern(regexp = "[A-Za-z0-9._-]{1,100}") String queue,
             @RequestParam(required = false) UUID scheduleId,
             @RequestParam(required = false) UUID before,
             @RequestParam(defaultValue = "50") @Min(1) @Max(200) int limit) {
@@ -79,7 +80,7 @@ class JobController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "No job with id " + before);
         }
         // One extra row tells us whether there is another page.
-        List<Job> found = jobs.list(status, type, scheduleId, before, limit + 1);
+        List<Job> found = jobs.list(status, type, queue, scheduleId, before, limit + 1);
         if (found.size() <= limit) {
             return new JobPage(found, null);
         }

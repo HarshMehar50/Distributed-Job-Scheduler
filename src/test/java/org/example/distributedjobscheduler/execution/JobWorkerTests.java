@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -111,7 +112,7 @@ class JobWorkerTests {
             seen.put("executionId", MDC.get("executionId"));
         }));
 
-        UUID id = jobs.insert(new NewJob("inspect", "{\"n\":7}", null, 1, 60, null)).orElseThrow().id();
+        UUID id = jobs.insert(new NewJob("inspect", "{\"n\":7}", null, 1, 60, NewJob.DEFAULT_QUEUE, NewJob.DEFAULT_PRIORITY, null)).orElseThrow().id();
         awaitStatus(id, JobStatus.SUCCEEDED);
 
         assertThat(seen).containsEntry("payload", "7").containsEntry("jobId", id.toString())
@@ -195,7 +196,7 @@ class JobWorkerTests {
 
     private JobWorker startWorker(int concurrency, JobHandler... handlers) {
         JobWorker worker = new JobWorker(executions, nodes, new JobHandlerRegistry(List.of(handlers)),
-                new WorkerProperties(concurrency, Duration.ofMillis(50), Duration.ofSeconds(30), Duration.ofSeconds(20),
+                new WorkerProperties(concurrency, Set.of(), Duration.ofMillis(50), Duration.ofSeconds(30), Duration.ofSeconds(20),
                         Duration.ofMillis(100), Duration.ofSeconds(1)), json);
         started.add(worker);
         worker.start();
@@ -203,7 +204,7 @@ class JobWorkerTests {
     }
 
     private UUID createJob(String type, Instant runAt) {
-        return jobs.insert(new NewJob(type, "{}", runAt, 1, 60, null)).orElseThrow().id();
+        return jobs.insert(new NewJob(type, "{}", runAt, 1, 60, NewJob.DEFAULT_QUEUE, NewJob.DEFAULT_PRIORITY, null)).orElseThrow().id();
     }
 
     private JobStatus status(UUID id) {

@@ -4,7 +4,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
-/** Logs the payload. Useful for trying out the scheduler. */
+// Logs the payload. Useful for trying out the scheduler.
 @Component
 class LogJobHandler implements JobHandler {
 

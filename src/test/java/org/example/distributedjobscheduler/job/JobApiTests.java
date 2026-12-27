@@ -85,6 +85,8 @@ class JobApiTests {
             "{\"type\":\"other\"}",
             "{\"type\":\"email\",\"maxAttempts\":2}",
             "{\"type\":\"email\",\"timeoutSeconds\":2}",
+            "{\"type\":\"email\",\"queue\":\"other\"}",
+            "{\"type\":\"email\",\"priority\":6}",
             "{\"type\":\"email\",\"payload\":{\"a\":1}}",
             "{\"type\":\"email\",\"runAt\":\"2030-01-01T00:00:00Z\"}"})
     void sameKeyWithDifferentRequestIsRejected(String different) {
@@ -144,6 +146,9 @@ class JobApiTests {
             "{\"type\":\"email\",\"maxAttempts\":0}",
             "{\"type\":\"email\",\"maxAttempts\":101}",
             "{\"type\":\"email\",\"timeoutSeconds\":0}",
+            "{\"type\":\"email\",\"priority\":10}",
+            "{\"type\":\"email\",\"priority\":-1}",
+            "{\"type\":\"email\",\"queue\":\"\"}",
             "{\"type\":\"email\",\"runAt\":\"+999999999-01-01T00:00:00Z\"}",
             "{\"type\":\"email\",\"run_at\":\"2030-01-01T00:00:00Z\"}",
             "not json"})

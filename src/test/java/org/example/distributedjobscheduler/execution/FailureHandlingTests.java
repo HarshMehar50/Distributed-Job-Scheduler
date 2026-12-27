@@ -229,12 +229,12 @@ class FailureHandlingTests {
     void repeatedRequestStillMatchesAfterARetry() {
         String request = "{\"type\":\"flaky\",\"runAt\":\"2020-01-01T00:00:00Z\"}";
         assertThat(submit(request)).isEqualTo(201);
-        ClaimedJob claim = executions.claim("node", Set.of("flaky"), 1, LEASE).getFirst();
+        ClaimedJob claim = executions.claim("node", Set.of("flaky"), Set.of(), 1, LEASE).getFirst();
         executions.finish(claim, ExecutionStatus.FAILED, "failed", Duration.ofHours(1));
 
         assertThat(submit(request)).isEqualTo(200);
         assertThat(job(claim.jobId()).nextAttemptAt()).isAfter(Instant.now().plus(Duration.ofMinutes(50)));
-        assertThat(executions.claim("node", Set.of("flaky"), 1, LEASE)).isEmpty();
+        assertThat(executions.claim("node", Set.of("flaky"), Set.of(), 1, LEASE)).isEmpty();
     }
 
     @Test
@@ -270,11 +270,11 @@ class FailureHandlingTests {
     }
 
     private static WorkerProperties properties(Duration retryBase, Duration retryMax) {
-        return new WorkerProperties(2, Duration.ofMillis(50), LEASE, Duration.ofSeconds(5), retryBase, retryMax);
+        return new WorkerProperties(2, Set.of(), Duration.ofMillis(50), LEASE, Duration.ofSeconds(5), retryBase, retryMax);
     }
 
     private UUID createJob(int maxAttempts, int timeoutSeconds) {
-        return jobs.insert(new NewJob("work", "{}", null, maxAttempts, timeoutSeconds, null)).orElseThrow().id();
+        return jobs.insert(new NewJob("work", "{}", null, maxAttempts, timeoutSeconds, NewJob.DEFAULT_QUEUE, NewJob.DEFAULT_PRIORITY, null)).orElseThrow().id();
     }
 
     private int submit(String request) {
@@ -284,7 +284,7 @@ class FailureHandlingTests {
 
     /** Claims the only due job for a node that will never report back. */
     private ClaimedJob claim(Duration lease) {
-        return executions.claim("dead-node", Set.of("work"), 1, lease).getFirst();
+        return executions.claim("dead-node", Set.of("work"), Set.of(), 1, lease).getFirst();
     }
 
     private void awaitRecovered(UUID id) {

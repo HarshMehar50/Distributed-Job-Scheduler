@@ -18,6 +18,8 @@ public record Job(
         int attempts,
         int maxAttempts,
         int timeoutSeconds,
+        String queue,
+        int priority,
         boolean cancelRequested,
         String idempotencyKey,
         UUID scheduleId,

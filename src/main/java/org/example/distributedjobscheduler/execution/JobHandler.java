@@ -1,10 +1,10 @@
 package org.example.distributedjobscheduler.execution;
 
-/**
- * Runs all jobs of one type. Register a handler by making it a Spring bean.
- *
- * <p>Handlers must be idempotent, because a job can run more than once. They are called from several
- * threads at the same time. Throwing an exception marks the job as failed.
+/*
+  Runs all jobs of one type. Register a handler by making it a Spring bean.
+
+  <p>Handlers must be idempotent, because a job can run more than once. They are called from several
+  threads at the same time. Throwing an exception marks the job as failed.
  */
 public interface JobHandler {
 

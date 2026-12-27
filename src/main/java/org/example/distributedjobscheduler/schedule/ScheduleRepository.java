@@ -29,9 +29,10 @@ class ScheduleRepository {
     Optional<Schedule> insert(CreateScheduleRequest request, String payload, Instant nextRunAt) {
         return jdbc.sql("""
                         INSERT INTO schedules (id, name, cron, time_zone, type, payload, max_attempts,
-                                               timeout_seconds, missed_run_policy, overlap_policy, next_run_at)
+                                               timeout_seconds, queue, priority, missed_run_policy, overlap_policy,
+                                               next_run_at)
                         VALUES (:id, :name, :cron, :timeZone, :type, CAST(:payload AS jsonb), :maxAttempts,
-                                :timeoutSeconds, :missedRunPolicy, :overlapPolicy, :nextRunAt)
+                                :timeoutSeconds, :queue, :priority, :missedRunPolicy, :overlapPolicy, :nextRunAt)
                         ON CONFLICT (name) DO NOTHING
                         RETURNING *
                         """)
@@ -43,6 +44,8 @@ class ScheduleRepository {
                 .param("payload", payload)
                 .param("maxAttempts", request.maxAttempts())
                 .param("timeoutSeconds", request.timeoutSeconds())
+                .param("queue", request.queue())
+                .param("priority", request.priority())
                 .param("missedRunPolicy", request.missedRunPolicy().name())
                 .param("overlapPolicy", request.overlapPolicy().name())
                 .param("nextRunAt", nextRunAt.atOffset(ZoneOffset.UTC))
@@ -105,9 +108,9 @@ class ScheduleRepository {
     boolean createJob(Schedule schedule) {
         return jdbc.sql("""
                         INSERT INTO jobs (id, type, payload, run_at, next_attempt_at,
-                                          max_attempts, timeout_seconds, schedule_id)
+                                          max_attempts, timeout_seconds, queue, priority, schedule_id)
                         SELECT gen_random_uuid(), type, payload, next_run_at, next_run_at,
-                               max_attempts, timeout_seconds, id
+                               max_attempts, timeout_seconds, queue, priority, id
                         FROM schedules
                         WHERE id = :id
                           AND (overlap_policy = 'ALLOW' OR NOT EXISTS (
@@ -136,6 +139,8 @@ class ScheduleRepository {
                 rs.getString("payload"),
                 rs.getInt("max_attempts"),
                 rs.getInt("timeout_seconds"),
+                rs.getString("queue"),
+                rs.getInt("priority"),
                 MissedRunPolicy.valueOf(rs.getString("missed_run_policy")),
                 OverlapPolicy.valueOf(rs.getString("overlap_policy")),
                 rs.getBoolean("paused"),
