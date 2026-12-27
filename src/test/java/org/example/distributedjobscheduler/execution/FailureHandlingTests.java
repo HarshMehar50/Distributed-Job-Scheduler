@@ -107,6 +107,21 @@ class FailureHandlingTests {
     }
 
     @Test
+    void permanentFailureIsNotRetried() {
+        startWorker(context -> {
+            throw new PermanentFailureException("pointless");
+        });
+
+        UUID id = createJob(5, 60);
+        awaitStatus(id, JobStatus.DEAD);
+
+        assertThat(executions.findByJobId(id)).singleElement().satisfies(execution -> {
+            assertThat(execution.status()).isEqualTo(ExecutionStatus.FAILED);
+            assertThat(execution.error()).contains("pointless");
+        });
+    }
+
+    @Test
     void timedOutAttemptIsInterruptedAndRetried() {
         AtomicInteger runs = new AtomicInteger();
         startWorker(context -> {

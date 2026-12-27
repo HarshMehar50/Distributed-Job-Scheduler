@@ -157,7 +157,7 @@ class ExecutionRepository {
      * not count as an attempt. Like every other statement here, this locks the job before its execution
      * to avoid deadlocks.
      *
-     * @param retryDelay how long to wait before the next attempt, if there is one
+     * @param retryDelay how long to wait before the next attempt if there is one, or null to not try again
      * @return the job's new status, or empty if the job no longer belongs to this claim, in which case
      *     nothing is changed
      */
@@ -168,10 +168,11 @@ class ExecutionRepository {
                                 status = CASE
                                     WHEN :outcome = 'SUCCEEDED' THEN 'SUCCEEDED'
                                     WHEN :outcome = 'CANCELLED' OR cancel_requested THEN 'CANCELLED'
-                                    WHEN :outcome = 'INTERRUPTED' OR attempts < max_attempts THEN 'PENDING'
+                                    WHEN :outcome = 'INTERRUPTED' THEN 'PENDING'
+                                    WHEN attempts < max_attempts AND CAST(:delayMillis AS bigint) IS NOT NULL THEN 'PENDING'
                                     ELSE 'DEAD' END,
                                 attempts = CASE WHEN :outcome = 'INTERRUPTED' THEN attempts - 1 ELSE attempts END,
-                                next_attempt_at = now() + :delayMillis * interval '1 millisecond'
+                                next_attempt_at = now() + COALESCE(CAST(:delayMillis AS bigint), 0) * interval '1 millisecond'
                             WHERE id = :jobId AND fencing_token = :token AND status = 'RUNNING'
                             RETURNING id, status
                         ), execution AS (
@@ -181,7 +182,7 @@ class ExecutionRepository {
                         SELECT status FROM job
                         """)
                 .param("outcome", outcome.name())
-                .param("delayMillis", retryDelay.toMillis())
+                .param("delayMillis", retryDelay == null ? null : retryDelay.toMillis())
                 .param("jobId", job.jobId())
                 .param("token", job.fencingToken())
                 .param("error", error)

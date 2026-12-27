@@ -7,7 +7,7 @@ public record Node(String id, Status status, Instant startedAt, Instant lastHear
 
     public enum Status {
         ALIVE,
-        /** No heartbeat for a whole lease, without a normal stop. */
+        // No heartbeat for a whole lease, without a normal stop.
         DEAD,
         STOPPED
     }

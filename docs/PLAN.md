@@ -17,12 +17,11 @@
 | **3. Crash recovery** | Node registry, leases, heartbeats, expired-lease reaper, fencing tokens, graceful shutdown | Killing a node mid-job makes another finish it, and the old node's late result is rejected | Done |
 | **4. Failure handling** | Retries with backoff and jitter, timeouts, cancellation, dead-letter state and replay | A failing job retries on schedule, lands in dead-letter, and can be replayed | Done |
 | **5. Recurring jobs** | Cron schedules, time zones, pause/resume, missed-run and overlap policies | Three nodes create exactly one job per cron tick | Done |
-| **6a. Flow control** | Named queues, priorities, concurrency limits per queue and type, starvation protection | Limits hold across all nodes | Built and tested locally; CI runs when the PR is opened |
-| **6b. HTTP jobs and security** | HTTP callbacks, request signing, SSRF protection, API keys | Callbacks work, and unsafe targets are refused | Not started |
+| **6a. Flow control** | Named queues, priorities, concurrency limits per queue and type, starvation protection | Limits hold across all nodes | Done |
+| **6b. HTTP jobs and security** | HTTP callbacks, request signing, SSRF protection, API keys | Callbacks work, and unsafe targets are refused | Built and tested locally; CI runs when the PR is opened |
 | **7. Operations and scale proof** | Metrics, Grafana, health checks, dashboard, multi-node load and node-kill tests, claim speed with a large blocked backlog, README | Load test results are published, with no lost jobs | Not started |
 
-PRs 1-5 cover all the essentials. Until API keys arrive in PR 6b, run the scheduler only on a
-local machine or private network.
+PRs 1-5 cover all the essentials.
 
 ## Out of scope for now
 
@@ -51,8 +50,7 @@ docker compose up -d --wait
 Send an `Idempotency-Key` header to make `POST /jobs` safe to retry: the same request returns the
 original job (200), a different request with that key is refused (409).
 
-The app listens on `127.0.0.1` only, because there is no authentication until PR 6b. Set
-`SERVER_ADDRESS` to override.
+By default the app listens on `127.0.0.1` only. See Security for opening it to other machines.
 
 ## Job execution
 
@@ -155,3 +153,46 @@ A schedule creates a normal job for each cron tick. The job's `runAt` is the tim
   nodes on one laptop). To be improved in PR 7.
 - **Handlers that ignore interrupts** can exceed a limit: their job stops counting once its lease
   expires, although the old handler is still running.
+
+## Security
+
+**API keys:** set `SCHEDULER_API_KEYS_<NAME>` to at least 32 random characters, one variable per client.
+Requests then need the header `Authorization: Bearer <key>`. Every key gives full access. Changing keys
+needs a restart; to replace one without downtime, run with the old and the new one for a while.
+
+Without any key the API is open, and the app only starts if it listens on this machine alone. To listen
+elsewhere, set a key and `SERVER_ADDRESS`. The app itself speaks plain HTTP, so put a reverse proxy with
+HTTPS in front of it: otherwise keys can be read on the network.
+
+## HTTP jobs
+
+A job of type `http` calls a URL. Its payload:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `url` | required | `http` or `https`, without a user name, password or fragment |
+| `method` | `POST` | `GET`, `POST`, `PUT`, `PATCH` or `DELETE` |
+| `headers` | none | Object of text values. They are stored and shown by the job API, so avoid secrets |
+| `body` | none | Any JSON, sent as `application/json` unless `headers` has another `Content-Type` |
+
+- **Result:** 2xx is a success. 408, 425, 429, 5xx and connection problems are retried. Everything
+  else, including redirects, makes the job `DEAD` at once.
+- **Receivers must be idempotent.** `X-Scheduler-Job-Id` stays the same on every attempt, and
+  `X-Scheduler-Fencing-Token` goes up.
+- **Internal addresses are refused**, also when a public name leads to one. The scheduler ignores
+  proxy settings, since a proxy would get around this check.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `scheduler.http.allowed-hosts` | none | Internal host names that jobs may call anyway |
+| `scheduler.http.connect-timeout` | 5s | |
+| `scheduler.http.response-timeout` | 1m | How long the server may stay silent |
+| `SCHEDULER_HTTP_SIGNINGSECRET` | none | At least 32 characters. Without it, requests are not signed |
+
+**Checking a signature:** `X-Scheduler-Signature` is `v1=` and the hex HMAC-SHA256, keyed with the
+secret, of these values joined by line breaks: `X-Scheduler-Timestamp`, `X-Scheduler-Job-Id`,
+`X-Scheduler-Fencing-Token`, the method, the full URL as given in the job, and the raw body. The
+receiver should compare in constant time and refuse timestamps (Unix seconds) that are more than a few
+minutes old.
+
+Handlers can throw `PermanentFailureException` to skip the remaining attempts.
