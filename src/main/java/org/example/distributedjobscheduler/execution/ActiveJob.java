@@ -1,9 +1,9 @@
 package org.example.distributedjobscheduler.execution;
 
-/** A job this node has claimed, and the thread running it. */
+// A job this node has claimed, and the thread running it.
 class ActiveJob {
 
-    /** Why the worker interrupted a handler, and how that execution is recorded if the handler then fails. */
+    // Why the worker interrupted a handler, and how that execution is recorded if the handler then fails.
     enum Interruption {
         LEASE_LOST(ExecutionStatus.INTERRUPTED),
         SHUTDOWN(ExecutionStatus.INTERRUPTED),
@@ -40,9 +40,9 @@ class ActiveJob {
         return System.nanoTime() - leaseEndNanos > 0;
     }
 
-    /**
-     * An interrupted handler has the rest of its lease to stop. Not renewing it keeps a handler that
-     * ignores interrupts from holding on to its job forever.
+    /*
+      An interrupted handler has the rest of its lease to stop. Not renewing it keeps a handler that
+      ignores interrupts from holding on to its job forever.
      */
     synchronized boolean shouldRenewLease() {
         return interruption == null || handlerDone;
@@ -56,11 +56,11 @@ class ActiveJob {
         }
     }
 
-    /**
-     * Called by the worker thread right after the handler. Clears the interrupt flag so that it
-     * affects neither saving the result nor the thread's next job.
-     *
-     * @return why the worker interrupted the handler, or null if it did not
+    /*
+      Called by the worker thread right after the handler. Clears the interrupt flag so that it
+      affects neither saving the result nor the thread's next job.
+
+      @return why the worker interrupted the handler, or null if it did not
      */
     synchronized Interruption handlerEnds() {
         handlerDone = true;
@@ -69,7 +69,7 @@ class ActiveJob {
         return interruption;
     }
 
-    /** Interrupts the handler, once. Returns false if that was already done or the handler has ended. */
+    // Interrupts the handler, once. Returns false if that was already done or the handler has ended.
     synchronized boolean interrupt(Interruption reason) {
         if (interruption != null || handlerDone) {
             return false;

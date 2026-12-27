@@ -20,7 +20,7 @@ public class JobRepository {
         this.jdbc = jdbc;
     }
 
-    /** Inserts a job, or returns empty if the idempotency key is already used. */
+    // Inserts a job, or returns empty if the idempotency key is already used.
     public Optional<Job> insert(NewJob job) {
         return jdbc.sql("""
                         INSERT INTO jobs (id, type, payload, run_at, next_attempt_at,
@@ -43,9 +43,9 @@ public class JobRepository {
                 .optional();
     }
 
-    /**
-     * Finds the job created with this key, if it was created by the same request. A request without
-     * runAt stores the same now() in run_at and created_at, which is how it is recognised here.
+    /*
+      Finds the job created with this key, if it was created by the same request. A request without
+      runAt stores the same now() in run_at and created_at, which is how it is recognised here.
      */
     public Optional<Job> findByIdenticalRequest(NewJob job) {
         return jdbc.sql("""
@@ -67,9 +67,9 @@ public class JobRepository {
                 .optional();
     }
 
-    /**
-     * Cancels a pending job, or asks the node that runs it to stop it. Returns empty if there is no
-     * such job or it has already ended.
+    /*
+      Cancels a pending job, or asks the node that runs it to stop it. Returns empty if there is no
+      such job or it has already ended.
      */
     public Optional<Job> cancel(UUID id) {
         return jdbc.sql("""
@@ -103,11 +103,12 @@ public class JobRepository {
     }
 
     /** Lists jobs newest first. Null filters match everything; {@code before} is the last job already seen. */
-    public List<Job> list(JobStatus status, String type, UUID before, int limit) {
+    public List<Job> list(JobStatus status, String type, UUID scheduleId, UUID before, int limit) {
         return jdbc.sql("""
                         SELECT * FROM jobs
                         WHERE (CAST(:status AS text) IS NULL OR status = :status)
                           AND (CAST(:type AS text) IS NULL OR type = :type)
+                          AND (CAST(:scheduleId AS uuid) IS NULL OR schedule_id = :scheduleId)
                           AND (CAST(:before AS uuid) IS NULL
                                OR (created_at, id) < (SELECT created_at, id FROM jobs WHERE id = :before))
                         ORDER BY created_at DESC, id DESC
@@ -115,6 +116,7 @@ public class JobRepository {
                         """)
                 .param("status", status == null ? null : status.name())
                 .param("type", type)
+                .param("scheduleId", scheduleId)
                 .param("before", before)
                 .param("limit", limit)
                 .query(JobRepository::mapJob)
@@ -139,6 +141,7 @@ public class JobRepository {
                 rs.getInt("timeout_seconds"),
                 rs.getBoolean("cancel_requested"),
                 rs.getString("idempotency_key"),
+                rs.getObject("schedule_id", UUID.class),
                 rs.getObject("created_at", OffsetDateTime.class).toInstant(),
                 rs.getObject("updated_at", OffsetDateTime.class).toInstant());
     }

@@ -20,7 +20,7 @@ class ExecutionController {
         this.executions = executions;
     }
 
-    /** Lists the runs of a job, oldest first. */
+    // Lists the runs of a job, oldest first.
     @GetMapping("/jobs/{id}/executions")
     List<JobExecution> list(@PathVariable UUID id) {
         if (jobs.findById(id).isEmpty()) {

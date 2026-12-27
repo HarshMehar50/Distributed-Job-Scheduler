@@ -15,8 +15,8 @@
 | **1. Foundation and job API** | Postgres, Flyway, Docker Compose, Testcontainers, CI; `jobs` table, create/get/list endpoints, run now or at a set time, idempotency key | Submitting the same key twice creates one job, and CI passes | Done |
 | **2. Job execution** | `SKIP LOCKED` claiming, worker pool, Java handler registry, execution history, job IDs in logs | Two pollers and 1,000 jobs: each job is claimed once | Done |
 | **3. Crash recovery** | Node registry, leases, heartbeats, expired-lease reaper, fencing tokens, graceful shutdown | Killing a node mid-job makes another finish it, and the old node's late result is rejected | Done |
-| **4. Failure handling** | Retries with backoff and jitter, timeouts, cancellation, dead-letter state and replay | A failing job retries on schedule, lands in dead-letter, and can be replayed | Built and tested locally; CI runs when the PR is opened |
-| **5. Recurring jobs** | Cron schedules, time zones, pause/resume, missed-run and overlap policies | Three nodes create exactly one job per cron tick | Not started |
+| **4. Failure handling** | Retries with backoff and jitter, timeouts, cancellation, dead-letter state and replay | A failing job retries on schedule, lands in dead-letter, and can be replayed | Done |
+| **5. Recurring jobs** | Cron schedules, time zones, pause/resume, missed-run and overlap policies | Three nodes create exactly one job per cron tick | Built and tested locally; CI runs when the PR is opened |
 | **6. Flow control, HTTP jobs and security** | Named queues, priorities, concurrency limits; HTTP callbacks, request signing, SSRF protection, API keys | Limits hold across all nodes, and unsafe callback targets are refused | Not started |
 | **7. Operations and scale proof** | Metrics, Grafana, health checks, dashboard, multi-node load and node-kill tests, README | Load test results are published, with no lost jobs | Not started |
 
@@ -45,7 +45,7 @@ docker compose up -d --wait
 | `GET /jobs/{id}` | One job, or 404 |
 | `POST /jobs/{id}/cancel` | 200 if cancelled, 202 if running (its node is asked to stop it), 409 if already ended |
 | `POST /jobs/{id}/replay` | Puts a `DEAD` job back in the queue with all its attempts; 409 for other jobs |
-| `GET /jobs?status=&type=&limit=&before=` | Newest first, `limit` 1-200 (default 50). Pass `nextBefore` as `before` for the next page |
+| `GET /jobs?status=&type=&scheduleId=&limit=&before=` | Newest first, `limit` 1-200 (default 50). Pass `nextBefore` as `before` for the next page |
 
 Send an `Idempotency-Key` header to make `POST /jobs` safe to retry: the same request returns the
 original job (200), a different request with that key is refused (409).
@@ -101,3 +101,35 @@ the dead-letter state: `GET /jobs?status=DEAD` lists those jobs, and replay runs
   succeeded. If it ignores the interrupt, its lease is no longer renewed, so the job can run elsewhere
   while the old handler still occupies its worker thread.
 - **Cancelled jobs** are never retried and cannot be replayed.
+
+## Recurring jobs
+
+A schedule creates a normal job for each cron tick. The job's `runAt` is the time of the tick.
+
+| Endpoint | Behaviour |
+|---|---|
+| `POST /schedules` | Body below. Returns 201, or 409 if the name is taken |
+| `GET /schedules`, `GET /schedules/{id}` | All schedules by name, or one |
+| `POST /schedules/{id}/pause`, `/resume` | Resume continues with the next tick; ticks during the pause are dropped |
+| `DELETE /schedules/{id}` | Jobs that were already created are kept and still run |
+
+| Field | Default | Meaning |
+|---|---|---|
+| `name`, `cron`, `type` | required | `cron` has five fields, or six starting with seconds |
+| `timeZone` | `UTC` | For example `Asia/Kolkata` |
+| `payload`, `maxAttempts`, `timeoutSeconds` | as for jobs | Used for every job the schedule creates |
+| `missedRunPolicy` | `RUN_ONCE` | After downtime: one job for all missed ticks, or `SKIP` for none |
+| `overlapPolicy` | `ALLOW` | `SKIP` drops a tick while an earlier job is pending (retries included) or running |
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `scheduler.schedule.poll-interval` | 1s | How often a node checks for due ticks |
+| `scheduler.schedule.missed-after` | 1m | How late a tick must be to count as missed. Less late ticks all get their job |
+
+- **Exactly one job per tick:** nodes lock a schedule while they create its job, and a unique index
+  on schedule and tick backs that up. The job itself still runs at least once, like any other.
+- **Clock changes:** a local time that is skipped in spring is left out that day. One that happens
+  twice in autumn runs twice. Use `UTC` or another hour to avoid this.
+- **Day of month and day of week:** if a cron expression sets both, both must match. Unix cron runs
+  when either does.
+- To change a schedule, delete it and create it again.

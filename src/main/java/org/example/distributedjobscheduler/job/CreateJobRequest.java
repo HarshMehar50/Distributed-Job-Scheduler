@@ -7,9 +7,9 @@ import jakarta.validation.constraints.Pattern;
 import java.time.Instant;
 import tools.jackson.databind.node.ObjectNode;
 
-/**
- * {@code payload} defaults to an empty object; without {@code runAt} the job is due immediately.
- * {@code maxAttempts} counts the first run, and {@code timeoutSeconds} applies to each attempt.
+/*
+  {@code payload} defaults to an empty object; without {@code runAt} the job is due immediately.
+  {@code maxAttempts} counts the first run, and {@code timeoutSeconds} applies to each attempt.
  */
 public record CreateJobRequest(
         @NotNull
@@ -21,12 +21,9 @@ public record CreateJobRequest(
         @Min(1) @Max(100) Integer maxAttempts,
         @Min(1) @Max(604_800) Integer timeoutSeconds) {
 
-    private static final int DEFAULT_MAX_ATTEMPTS = 5;
-    private static final int DEFAULT_TIMEOUT_SECONDS = 3600;
-
     public CreateJobRequest {
-        maxAttempts = maxAttempts == null ? DEFAULT_MAX_ATTEMPTS : maxAttempts;
-        timeoutSeconds = timeoutSeconds == null ? DEFAULT_TIMEOUT_SECONDS : timeoutSeconds;
+        maxAttempts = maxAttempts == null ? NewJob.DEFAULT_MAX_ATTEMPTS : maxAttempts;
+        timeoutSeconds = timeoutSeconds == null ? NewJob.DEFAULT_TIMEOUT_SECONDS : timeoutSeconds;
     }
 
 }
