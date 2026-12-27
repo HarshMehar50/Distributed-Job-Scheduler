@@ -267,7 +267,7 @@ class JobWorker implements SmartLifecycle {
 
             ExecutionStatus outcome = outcome(failure, interruption);
             Optional<JobStatus> jobStatus = executions.finish(job, outcome, describe(failure, interruption, job),
-                    retryDelay(outcome, job));
+                    retryDelay(outcome, failure, job));
             if (outcome == ExecutionStatus.FAILED) {
                 log.warn("Attempt {} of job type {} failed", job.attempt(), job.type(), failure);
             }
@@ -292,7 +292,11 @@ class JobWorker implements SmartLifecycle {
         return interruption == null ? ExecutionStatus.FAILED : interruption.outcome;
     }
 
-    private Duration retryDelay(ExecutionStatus outcome, ClaimedJob job) {
+    // Returns null if the job must not be tried again.
+    private Duration retryDelay(ExecutionStatus outcome, Throwable failure, ClaimedJob job) {
+        if (outcome == ExecutionStatus.FAILED && failure instanceof PermanentFailureException) {
+            return null;
+        }
         return outcome == ExecutionStatus.FAILED || outcome == ExecutionStatus.TIMED_OUT
                 ? properties.retryDelay(job.attempt())
                 : Duration.ZERO;

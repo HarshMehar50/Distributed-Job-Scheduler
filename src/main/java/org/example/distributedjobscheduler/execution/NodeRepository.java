@@ -15,7 +15,7 @@ class NodeRepository {
         this.jdbc = jdbc;
     }
 
-    /** Registers the node, or records that it is still alive. */
+    // Registers the node, or records that it is still alive.
     void heartbeat(String nodeId) {
         jdbc.sql("""
                         INSERT INTO nodes (id) VALUES (:id)
@@ -29,7 +29,7 @@ class NodeRepository {
         jdbc.sql("UPDATE nodes SET stopped_at = now() WHERE id = :id").param("id", nodeId).update();
     }
 
-    /** Every start registers a new node, so old entries have to be removed. */
+    // Every start registers a new node, so old entries have to be removed.
     void deleteUnseenForAWeek() {
         jdbc.sql("DELETE FROM nodes WHERE last_heartbeat_at < now() - interval '7 days'").update();
     }

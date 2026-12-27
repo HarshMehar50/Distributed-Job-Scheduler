@@ -25,15 +25,15 @@ record WorkerProperties(
         require(retryMaxDelay.compareTo(retryBaseDelay) >= 0, "retry-max-delay must not be below retry-base-delay");
     }
 
-    /** Several heartbeats fit in one lease, so a single failed one does not cost a node its jobs. */
+    // Several heartbeats fit in one lease, so a single failed one does not cost a node its jobs.
     Duration heartbeatInterval() {
         return leaseDuration.dividedBy(3);
     }
 
-    /**
-     * How long to wait after the given failed attempt (1 for the first). The delay doubles each time up
-     * to the maximum, and a random part of up to half of it keeps jobs that failed together from all
-     * retrying together.
+    /*
+      How long to wait after the given failed attempt (1 for the first). The delay doubles each time up
+      to the maximum, and a random part of up to half of it keeps jobs that failed together from all
+      retrying together.
      */
     Duration retryDelay(int failedAttempt) {
         long max = retryMaxDelay.toMillis();
