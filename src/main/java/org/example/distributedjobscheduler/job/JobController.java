@@ -35,7 +35,7 @@ class JobController {
         this.jobs = jobs;
     }
 
-    /** Returns 201 for a new job, or 200 with the original job when a request is repeated with its key. */
+    // Returns 201 for a new job, or 200 with the original job when a request is repeated with its key.
     @PostMapping
     ResponseEntity<Job> create(
             @Valid @RequestBody CreateJobRequest request,
@@ -72,13 +72,14 @@ class JobController {
     JobPage list(
             @RequestParam(required = false) JobStatus status,
             @RequestParam(required = false) @Pattern(regexp = "[A-Za-z0-9._-]{1,100}") String type,
+            @RequestParam(required = false) UUID scheduleId,
             @RequestParam(required = false) UUID before,
             @RequestParam(defaultValue = "50") @Min(1) @Max(200) int limit) {
         if (before != null && jobs.findById(before).isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "No job with id " + before);
         }
         // One extra row tells us whether there is another page.
-        List<Job> found = jobs.list(status, type, before, limit + 1);
+        List<Job> found = jobs.list(status, type, scheduleId, before, limit + 1);
         if (found.size() <= limit) {
             return new JobPage(found, null);
         }
@@ -86,9 +87,9 @@ class JobController {
         return new JobPage(page, page.getLast().id());
     }
 
-    /**
-     * Returns 200 once the job is cancelled, or 202 if it is running: its node is then asked to stop it,
-     * but it may still finish first.
+    /*
+      Returns 200 once the job is cancelled, or 202 if it is running: its node is then asked to stop it,
+      but it may still finish first.
      */
     @PostMapping("/{id}/cancel")
     ResponseEntity<Job> cancel(@PathVariable UUID id) {
@@ -101,14 +102,14 @@ class JobController {
         };
     }
 
-    /** Puts a dead job back in the queue. */
+    // Puts a dead job back in the queue.
     @PostMapping("/{id}/replay")
     Job replay(@PathVariable UUID id) {
         return jobs.replay(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT,
                 "Only DEAD jobs can be replayed, but this one is " + get(id).status()));
     }
 
-    /** Postgres stores microseconds, so finer precision is dropped to keep repeated requests comparable. */
+    // Postgres stores microseconds, so finer precision is dropped to keep repeated requests comparable.
     private static Instant normalize(Instant runAt) {
         if (runAt == null) {
             return null;

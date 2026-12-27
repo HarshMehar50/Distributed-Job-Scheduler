@@ -1,7 +1,7 @@
 package org.example.distributedjobscheduler.job;
 
 public enum JobStatus {
-    /** Waiting for its first run or for a retry. */
+    // Waiting for its first run or for a retry.
     PENDING,
     RUNNING,
     SUCCEEDED,

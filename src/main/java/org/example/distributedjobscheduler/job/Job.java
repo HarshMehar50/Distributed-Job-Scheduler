@@ -4,9 +4,9 @@ import com.fasterxml.jackson.annotation.JsonRawValue;
 import java.time.Instant;
 import java.util.UUID;
 
-/**
- * A stored job. {@code payload} is JSON text and is returned to clients as is. {@code nextAttemptAt} is
- * set only while the job is pending.
+/*
+  A stored job. {@code payload} is JSON text and is returned to clients as is. {@code nextAttemptAt} is
+  set only while the job is pending.
  */
 public record Job(
         UUID id,
@@ -20,6 +20,7 @@ public record Job(
         int timeoutSeconds,
         boolean cancelRequested,
         String idempotencyKey,
+        UUID scheduleId,
         Instant createdAt,
         Instant updatedAt) {
 }

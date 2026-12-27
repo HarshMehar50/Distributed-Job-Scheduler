@@ -23,11 +23,11 @@ class ExecutionRepository {
         this.jdbc = jdbc;
     }
 
-    /**
-     * Marks up to {@code limit} due jobs of the given types as running, leases them to this node and
-     * records an execution for each. It is one statement, so it happens completely or not at all. SKIP
-     * LOCKED makes nodes that claim at the same time pass over each other's rows instead of waiting or
-     * claiming them twice.
+    /*
+      Marks up to {@code limit} due jobs of the given types as running, leases them to this node and
+      records an execution for each. It is one statement, so it happens completely or not at all. SKIP
+      LOCKED makes nodes that claim at the same time pass over each other's rows instead of waiting or
+      claiming them twice.
      */
     List<ClaimedJob> claim(String nodeId, Set<String> types, int limit, Duration lease) {
         return jdbc.sql("""
@@ -70,7 +70,7 @@ class ExecutionRepository {
                 .list();
     }
 
-    /** Extends the leases of these jobs and returns the ids of those this claim still owns. */
+    // Extends the leases of these jobs and returns the ids of those this claim still owns.
     Set<UUID> renewLeases(Collection<ClaimedJob> claimed, Duration lease) {
         return new HashSet<>(jdbc.sql("""
                         UPDATE jobs SET lease_expires_at = now() + :leaseMillis * interval '1 millisecond'
@@ -85,7 +85,7 @@ class ExecutionRepository {
                 .list());
     }
 
-    /** Returns the ids of those running jobs that a client has asked to cancel. */
+    // Returns the ids of those running jobs that a client has asked to cancel.
     Set<UUID> findCancelRequested(Collection<ClaimedJob> claimed) {
         return new HashSet<>(jdbc.sql("""
                         SELECT id FROM jobs
@@ -134,9 +134,9 @@ class ExecutionRepository {
                 .optional();
     }
 
-    /**
-     * Ends up to 100 executions whose lease has expired, and returns how many. Their jobs are due again
-     * at once unless they are out of attempts, which stops a job that crashes every node it runs on.
+    /*
+      Ends up to 100 executions whose lease has expired, and returns how many. Their jobs are due again
+      at once unless they are out of attempts, which stops a job that crashes every node it runs on.
      */
     int recoverExpired() {
         return jdbc.sql("""
