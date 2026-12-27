@@ -15,7 +15,7 @@ class NodeController {
         this.properties = properties;
     }
 
-    /** Lists the nodes seen in the last week, most recently started first. */
+    // Lists the nodes seen in the last week, most recently started first.
     @GetMapping("/nodes")
     List<Node> list() {
         return nodes.list(properties.leaseDuration());

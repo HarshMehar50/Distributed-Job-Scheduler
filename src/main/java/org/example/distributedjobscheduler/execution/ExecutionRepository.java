@@ -4,6 +4,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
@@ -11,40 +12,96 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.example.distributedjobscheduler.job.JobStatus;
+import org.example.distributedjobscheduler.limit.LimitRepository;
+import org.example.distributedjobscheduler.limit.LimitScope;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Repository
 class ExecutionRepository {
 
-    private final JdbcClient jdbc;
+    private record Candidate(UUID id, String queue, String type) {
+    }
 
-    ExecutionRepository(JdbcClient jdbc) {
+    private final JdbcClient jdbc;
+    private final LimitRepository limits;
+    private final TransactionTemplate transaction;
+
+    ExecutionRepository(JdbcClient jdbc, LimitRepository limits, TransactionTemplate transaction) {
         this.jdbc = jdbc;
+        this.limits = limits;
+        this.transaction = transaction;
     }
 
     /*
-      Marks up to {@code limit} due jobs of the given types as running, leases them to this node and
-      records an execution for each. It is one statement, so it happens completely or not at all. SKIP
-      LOCKED makes nodes that claim at the same time pass over each other's rows instead of waiting or
-      claiming them twice.
+      Marks up to limit due jobs as running, leases them to this node and records an execution for each.
+      Only jobs of the given types are claimed, and only from the given queues unless there are none
+      given. It is one transaction, so it happens completely or not at all. SKIP LOCKED makes nodes that
+      claim at the same time pass over each other's rows instead of waiting or claiming them twice.
      */
-    List<ClaimedJob> claim(String nodeId, Set<String> types, int limit, Duration lease) {
-        return jdbc.sql("""
-                        WITH due AS (
-                            SELECT id FROM jobs
-                            WHERE status = 'PENDING' AND next_attempt_at <= now() AND type = ANY (:types)
-                            ORDER BY next_attempt_at
+    List<ClaimedJob> claim(String nodeId, Set<String> types, Set<String> queues, int limit, Duration lease) {
+        return transaction.execute(status -> {
+            limits.lockAll();
+            // A separate statement after the lock, so that it sees what the previous claim did.
+            List<UUID> picked = pick(types, queues, limit, new LimitTracker(limits.list()));
+            return picked.isEmpty() ? List.of() : start(nodeId, picked, lease);
+        });
+    }
+
+    /*
+      Chooses jobs by rank. A job whose queue or type is full does not hold up those behind it: if any
+      were left out, the search is repeated without the full queues and types. Every round but the last
+      fills at least one more of them, so this ends.
+     */
+    private List<UUID> pick(Set<String> types, Set<String> queues, int limit, LimitTracker tracker) {
+        List<UUID> picked = new ArrayList<>();
+        boolean leftOut = true;
+        while (leftOut && picked.size() < limit) {
+            List<Candidate> candidates = jdbc.sql("""
+                            SELECT id, queue, type FROM jobs
+                            WHERE status = 'PENDING'
+                              AND job_rank(next_attempt_at, priority) <= now()
+                              AND next_attempt_at <= now()
+                              AND type = ANY (:types)
+                              AND (cardinality(CAST(:queues AS text[])) = 0 OR queue = ANY (:queues))
+                              AND type <> ALL (:fullTypes)
+                              AND queue <> ALL (:fullQueues)
+                              AND id <> ALL (CAST(:picked AS uuid[]))
+                            ORDER BY job_rank(next_attempt_at, priority)
                             LIMIT :limit
                             FOR UPDATE SKIP LOCKED
-                        ), claimed AS (
+                            """)
+                    .param("types", types.toArray(String[]::new))
+                    .param("queues", queues.toArray(String[]::new))
+                    .param("fullTypes", tracker.full(LimitScope.TYPE))
+                    .param("fullQueues", tracker.full(LimitScope.QUEUE))
+                    .param("picked", toArray(picked))
+                    .param("limit", limit - picked.size())
+                    .query((rs, rowNum) -> new Candidate(
+                            rs.getObject("id", UUID.class), rs.getString("queue"), rs.getString("type")))
+                    .list();
+            leftOut = false;
+            for (Candidate candidate : candidates) {
+                if (tracker.tryStart(candidate.queue(), candidate.type())) {
+                    picked.add(candidate.id());
+                } else {
+                    leftOut = true;
+                }
+            }
+        }
+        return picked;
+    }
+
+    private List<ClaimedJob> start(String nodeId, List<UUID> picked, Duration lease) {
+        return jdbc.sql("""
+                        WITH claimed AS (
                             UPDATE jobs SET status = 'RUNNING', updated_at = now(),
                                 fencing_token = fencing_token + 1,
                                 attempts = attempts + 1,
                                 lease_expires_at = now() + :leaseMillis * interval '1 millisecond'
-                            FROM due WHERE jobs.id = due.id
-                            RETURNING jobs.id, jobs.fencing_token, jobs.attempts, jobs.timeout_seconds,
-                                      jobs.type, jobs.payload
+                            WHERE id = ANY (CAST(:picked AS uuid[]))
+                            RETURNING id, fencing_token, attempts, timeout_seconds, type, payload
                         ), started AS (
                             INSERT INTO job_executions (id, job_id, node_id)
                             SELECT gen_random_uuid(), id, :nodeId FROM claimed
@@ -55,8 +112,7 @@ class ExecutionRepository {
                                claimed.type, claimed.payload
                         FROM claimed JOIN started ON started.job_id = claimed.id
                         """)
-                .param("types", types.toArray(String[]::new))
-                .param("limit", limit)
+                .param("picked", toArray(picked))
                 .param("leaseMillis", lease.toMillis())
                 .param("nodeId", nodeId)
                 .query((rs, rowNum) -> new ClaimedJob(
@@ -79,7 +135,7 @@ class ExecutionRepository {
                         RETURNING jobs.id
                         """)
                 .param("leaseMillis", lease.toMillis())
-                .param("ids", claimed.stream().map(job -> job.jobId().toString()).toArray(String[]::new))
+                .param("ids", toArray(claimed.stream().map(ClaimedJob::jobId).toList()))
                 .param("tokens", claimed.stream().map(ClaimedJob::fencingToken).toArray(Long[]::new))
                 .query(UUID.class)
                 .list());
@@ -91,7 +147,7 @@ class ExecutionRepository {
                         SELECT id FROM jobs
                         WHERE id = ANY (CAST(:ids AS uuid[])) AND status = 'RUNNING' AND cancel_requested
                         """)
-                .param("ids", claimed.stream().map(job -> job.jobId().toString()).toArray(String[]::new))
+                .param("ids", toArray(claimed.stream().map(ClaimedJob::jobId).toList()))
                 .query(UUID.class)
                 .list());
     }
@@ -168,6 +224,11 @@ class ExecutionRepository {
                 .param("jobId", jobId)
                 .query(ExecutionRepository::mapExecution)
                 .list();
+    }
+
+    // The driver has no direct way to pass a uuid[], so the statements cast it from text.
+    private static String[] toArray(List<UUID> ids) {
+        return ids.stream().map(UUID::toString).toArray(String[]::new);
     }
 
     private static JobExecution mapExecution(ResultSet rs, int rowNum) throws SQLException {

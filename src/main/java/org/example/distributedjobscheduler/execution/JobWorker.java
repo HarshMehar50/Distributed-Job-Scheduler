@@ -24,12 +24,12 @@ import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
-/**
- * Claims due jobs and runs them. One polling thread claims only as many jobs as there are idle worker
- * threads, so jobs never wait on a busy node while another node could run them.
- *
- * <p>A claimed job is leased to this node. Heartbeats renew the lease while the job runs, and also put
- * jobs whose lease has expired, on any node, back in the queue.
+/*
+  Claims due jobs and runs them. One polling thread claims only as many jobs as there are idle worker
+  threads, so jobs never wait on a busy node while another node could run them.
+
+  <p>A claimed job is leased to this node. Heartbeats renew the lease while the job runs, and also put
+  jobs whose lease has expired, on any node, back in the queue.
  */
 @Component
 class JobWorker implements SmartLifecycle {
@@ -80,12 +80,13 @@ class JobWorker implements SmartLifecycle {
         timers.scheduleWithFixedDelay(this::interruptExpired, interval, interval, TimeUnit.MILLISECONDS);
         timers.scheduleWithFixedDelay(this::interruptCancelled, pollInterval, pollInterval, TimeUnit.MILLISECONDS);
         poller = Thread.ofPlatform().name("job-poller").start(() -> poll(pool));
-        log.info("Node {} runs up to {} jobs at once, of types {}", nodeId, properties.concurrency(), handlers.types());
+        log.info("Node {} runs up to {} jobs at once, of types {}, from {}", nodeId, properties.concurrency(),
+                handlers.types(), properties.queues().isEmpty() ? "all queues" : "queues " + properties.queues());
     }
 
-    /**
-     * Stops claiming, then gives running jobs a limited time to finish. Jobs that do not make it are
-     * interrupted and go back in the queue. Leases are renewed until then.
+    /*
+      Stops claiming, then gives running jobs a limited time to finish. Jobs that do not make it are
+      interrupted and go back in the queue. Leases are renewed until then.
      */
     @Override
     public synchronized void stop() {
@@ -134,10 +135,12 @@ class JobWorker implements SmartLifecycle {
 
     private void poll(ExecutorService pool) {
         Semaphore idle = new Semaphore(properties.concurrency());
+        Semaphore finished = new Semaphore(0);
         try {
             while (running) {
                 idle.acquire();
                 int free = 1 + idle.drainPermits();
+                finished.drainPermits();
                 // Taken before the claim, so this node never believes in a lease longer than the database does.
                 long leaseEnd = leaseEndFromNow();
                 List<ClaimedJob> claimed = claim(free);
@@ -151,12 +154,14 @@ class JobWorker implements SmartLifecycle {
                         } finally {
                             active.remove(job.executionId());
                             idle.release();
+                            finished.release();
                         }
                     });
                 }
-                // Fewer jobs than asked for means nothing else is due yet.
+                // Fewer jobs than asked for means nothing else can start yet. A job that finishes may
+                // make room in a full queue, so that ends the wait early.
                 if (claimed.size() < free) {
-                    Thread.sleep(properties.pollInterval());
+                    finished.tryAcquire(properties.pollInterval().toMillis(), TimeUnit.MILLISECONDS);
                 }
             }
         } catch (InterruptedException e) {
@@ -166,7 +171,7 @@ class JobWorker implements SmartLifecycle {
 
     private List<ClaimedJob> claim(int limit) {
         try {
-            return executions.claim(nodeId, handlers.types(), limit, properties.leaseDuration());
+            return executions.claim(nodeId, handlers.types(), properties.queues(), limit, properties.leaseDuration());
         } catch (RuntimeException e) {
             if (running) {
                 log.error("Could not claim jobs, trying again in {}", properties.pollInterval(), e);

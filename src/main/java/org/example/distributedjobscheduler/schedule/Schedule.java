@@ -14,6 +14,8 @@ public record Schedule(
         @JsonRawValue String payload,
         int maxAttempts,
         int timeoutSeconds,
+        String queue,
+        int priority,
         MissedRunPolicy missedRunPolicy,
         OverlapPolicy overlapPolicy,
         boolean paused,

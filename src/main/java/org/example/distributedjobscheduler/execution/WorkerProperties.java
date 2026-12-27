@@ -1,6 +1,7 @@
 package org.example.distributedjobscheduler.execution;
 
 import java.time.Duration;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
@@ -8,6 +9,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 @ConfigurationProperties("scheduler.worker")
 record WorkerProperties(
         @DefaultValue("10") int concurrency,
+        @DefaultValue Set<String> queues,
         @DefaultValue("1s") Duration pollInterval,
         @DefaultValue("30s") Duration leaseDuration,
         @DefaultValue("20s") Duration shutdownTimeout,

@@ -16,11 +16,12 @@
 | **2. Job execution** | `SKIP LOCKED` claiming, worker pool, Java handler registry, execution history, job IDs in logs | Two pollers and 1,000 jobs: each job is claimed once | Done |
 | **3. Crash recovery** | Node registry, leases, heartbeats, expired-lease reaper, fencing tokens, graceful shutdown | Killing a node mid-job makes another finish it, and the old node's late result is rejected | Done |
 | **4. Failure handling** | Retries with backoff and jitter, timeouts, cancellation, dead-letter state and replay | A failing job retries on schedule, lands in dead-letter, and can be replayed | Done |
-| **5. Recurring jobs** | Cron schedules, time zones, pause/resume, missed-run and overlap policies | Three nodes create exactly one job per cron tick | Built and tested locally; CI runs when the PR is opened |
-| **6. Flow control, HTTP jobs and security** | Named queues, priorities, concurrency limits; HTTP callbacks, request signing, SSRF protection, API keys | Limits hold across all nodes, and unsafe callback targets are refused | Not started |
-| **7. Operations and scale proof** | Metrics, Grafana, health checks, dashboard, multi-node load and node-kill tests, README | Load test results are published, with no lost jobs | Not started |
+| **5. Recurring jobs** | Cron schedules, time zones, pause/resume, missed-run and overlap policies | Three nodes create exactly one job per cron tick | Done |
+| **6a. Flow control** | Named queues, priorities, concurrency limits per queue and type, starvation protection | Limits hold across all nodes | Built and tested locally; CI runs when the PR is opened |
+| **6b. HTTP jobs and security** | HTTP callbacks, request signing, SSRF protection, API keys | Callbacks work, and unsafe targets are refused | Not started |
+| **7. Operations and scale proof** | Metrics, Grafana, health checks, dashboard, multi-node load and node-kill tests, claim speed with a large blocked backlog, README | Load test results are published, with no lost jobs | Not started |
 
-PRs 1-5 cover all the essentials. Until API keys arrive in PR 6, run the scheduler only on a
+PRs 1-5 cover all the essentials. Until API keys arrive in PR 6b, run the scheduler only on a
 local machine or private network.
 
 ## Out of scope for now
@@ -41,16 +42,16 @@ docker compose up -d --wait
 
 | Endpoint | Behaviour |
 |---|---|
-| `POST /jobs` | Body: `type`, optional `payload` (JSON object) `runAt` (ISO time with offset; default now), `maxAttempts` (1-100, default 5) and `timeoutSeconds` (per attempt, default 3600). Returns 201 |
+| `POST /jobs` | Body: `type`, optional `payload` (JSON object) `runAt` (ISO time with offset; default now), `maxAttempts` (1-100, default 5) and `timeoutSeconds` (per attempt, default 3600), `queue` (default `default`), `priority` (0-9, default 5). Returns 201 |
 | `GET /jobs/{id}` | One job, or 404 |
 | `POST /jobs/{id}/cancel` | 200 if cancelled, 202 if running (its node is asked to stop it), 409 if already ended |
 | `POST /jobs/{id}/replay` | Puts a `DEAD` job back in the queue with all its attempts; 409 for other jobs |
-| `GET /jobs?status=&type=&scheduleId=&limit=&before=` | Newest first, `limit` 1-200 (default 50). Pass `nextBefore` as `before` for the next page |
+| `GET /jobs?status=&type=&queue=&scheduleId=&limit=&before=` | Newest first, `limit` 1-200 (default 50). Pass `nextBefore` as `before` for the next page |
 
 Send an `Idempotency-Key` header to make `POST /jobs` safe to retry: the same request returns the
 original job (200), a different request with that key is refused (409).
 
-The app listens on `127.0.0.1` only, because there is no authentication until PR 6. Set
+The app listens on `127.0.0.1` only, because there is no authentication until PR 6b. Set
 `SERVER_ADDRESS` to override.
 
 ## Job execution
@@ -61,6 +62,7 @@ logs its payload. `GET /jobs/{id}/executions` lists a job's runs, oldest first.
 | Setting | Default | Meaning |
 |---|---|---|
 | `scheduler.worker.concurrency` | 10 | Jobs one node runs at once |
+| `scheduler.worker.queues` | all | Comma-separated queues this node takes jobs from |
 | `scheduler.worker.poll-interval` | 1s | How often an idle node checks for due jobs |
 
 - A node only claims types it has a handler for. Other types stay `PENDING`.
@@ -117,7 +119,7 @@ A schedule creates a normal job for each cron tick. The job's `runAt` is the tim
 |---|---|---|
 | `name`, `cron`, `type` | required | `cron` has five fields, or six starting with seconds |
 | `timeZone` | `UTC` | For example `Asia/Kolkata` |
-| `payload`, `maxAttempts`, `timeoutSeconds` | as for jobs | Used for every job the schedule creates |
+| `payload`, `maxAttempts`, `timeoutSeconds`, `queue`, `priority` | as for jobs | Used for every job the schedule creates |
 | `missedRunPolicy` | `RUN_ONCE` | After downtime: one job for all missed ticks, or `SKIP` for none |
 | `overlapPolicy` | `ALLOW` | `SKIP` drops a tick while an earlier job is pending (retries included) or running |
 
@@ -133,3 +135,23 @@ A schedule creates a normal job for each cron tick. The job's `runAt` is the tim
 - **Day of month and day of week:** if a cron expression sets both, both must match. Unix cron runs
   when either does.
 - To change a schedule, delete it and create it again.
+
+## Flow control
+
+| Endpoint | Behaviour |
+|---|---|
+| `PUT /limits/queues/{name}`, `PUT /limits/types/{name}` | Body `{"maxRunning": 5}`. Sets how many jobs run at once on all nodes together. `0` stops new ones |
+| `GET /limits` | All limits and how many jobs are running under each |
+| `DELETE /limits/queues/{name}`, `DELETE /limits/types/{name}` | Removes the limit |
+
+- **Queues** need no setup: a queue exists once a job names it. Without a limit it is unlimited.
+- **Priority:** 9 goes first. Each level is worth five minutes of waiting, so a priority 0 job is
+  ahead of any priority 9 job created more than 45 minutes after it and cannot starve.
+- **Full queues and types** do not hold up other jobs.
+- **While any limit exists**, nodes claim jobs one after another instead of in parallel. That is what
+  makes the limits exact.
+- **Large blocked backlogs are slow:** each claim scans past the jobs of a full queue. With 200,000 of
+  them that took about 40 ms, and throughput of other jobs fell from about 400 to 90 per second (three
+  nodes on one laptop). To be improved in PR 7.
+- **Handlers that ignore interrupts** can exceed a limit: their job stops counting once its lease
+  expires, although the old handler is still running.

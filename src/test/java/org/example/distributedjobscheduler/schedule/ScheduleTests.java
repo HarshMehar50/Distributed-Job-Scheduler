@@ -63,7 +63,8 @@ class ScheduleTests {
     @Test
     void threeNodesCreateExactlyOneJobPerTick() throws Exception {
         UUID id = create("""
-                {"name":"every-second","cron":"* * * * * *","type":"tick","payload":{"n":1},"maxAttempts":2}""");
+                {"name":"every-second","cron":"* * * * * *","type":"tick","payload":{"n":1},"maxAttempts":2,
+                 "queue":"ticks","priority":7}""");
         Instant first = schedules.now().truncatedTo(ChronoUnit.SECONDS).minusSeconds(40);
         makeDue(id, first);
 
@@ -94,6 +95,8 @@ class ScheduleTests {
         assertThat(job.get("type").asString()).isEqualTo("tick");
         assertThat(job.get("payload").get("n").asInt()).isEqualTo(1);
         assertThat(job.get("maxAttempts").asInt()).isEqualTo(2);
+        assertThat(job.get("queue").asString()).isEqualTo("ticks");
+        assertThat(job.get("priority").asInt()).isEqualTo(7);
         assertThat(job.get("scheduleId").asString()).isEqualTo(id.toString());
     }
 

@@ -24,11 +24,11 @@ public class JobRepository {
     public Optional<Job> insert(NewJob job) {
         return jdbc.sql("""
                         INSERT INTO jobs (id, type, payload, run_at, next_attempt_at,
-                                          max_attempts, timeout_seconds, idempotency_key)
+                                          max_attempts, timeout_seconds, queue, priority, idempotency_key)
                         VALUES (:id, :type, CAST(:payload AS jsonb),
                                 COALESCE(CAST(:runAt AS timestamptz), now()),
                                 COALESCE(CAST(:runAt AS timestamptz), now()),
-                                :maxAttempts, :timeoutSeconds, :key)
+                                :maxAttempts, :timeoutSeconds, :queue, :priority, :key)
                         ON CONFLICT (idempotency_key) DO NOTHING
                         RETURNING *
                         """)
@@ -38,6 +38,8 @@ public class JobRepository {
                 .param("runAt", toTimestamp(job.runAt()))
                 .param("maxAttempts", job.maxAttempts())
                 .param("timeoutSeconds", job.timeoutSeconds())
+                .param("queue", job.queue())
+                .param("priority", job.priority())
                 .param("key", job.idempotencyKey())
                 .query(JobRepository::mapJob)
                 .optional();
@@ -56,6 +58,8 @@ public class JobRepository {
                           AND run_at = COALESCE(CAST(:runAt AS timestamptz), created_at)
                           AND max_attempts = :maxAttempts
                           AND timeout_seconds = :timeoutSeconds
+                          AND queue = :queue
+                          AND priority = :priority
                         """)
                 .param("key", job.idempotencyKey())
                 .param("type", job.type())
@@ -63,6 +67,8 @@ public class JobRepository {
                 .param("runAt", toTimestamp(job.runAt()))
                 .param("maxAttempts", job.maxAttempts())
                 .param("timeoutSeconds", job.timeoutSeconds())
+                .param("queue", job.queue())
+                .param("priority", job.priority())
                 .query(JobRepository::mapJob)
                 .optional();
     }
@@ -103,11 +109,12 @@ public class JobRepository {
     }
 
     /** Lists jobs newest first. Null filters match everything; {@code before} is the last job already seen. */
-    public List<Job> list(JobStatus status, String type, UUID scheduleId, UUID before, int limit) {
+    public List<Job> list(JobStatus status, String type, String queue, UUID scheduleId, UUID before, int limit) {
         return jdbc.sql("""
                         SELECT * FROM jobs
                         WHERE (CAST(:status AS text) IS NULL OR status = :status)
                           AND (CAST(:type AS text) IS NULL OR type = :type)
+                          AND (CAST(:queue AS text) IS NULL OR queue = :queue)
                           AND (CAST(:scheduleId AS uuid) IS NULL OR schedule_id = :scheduleId)
                           AND (CAST(:before AS uuid) IS NULL
                                OR (created_at, id) < (SELECT created_at, id FROM jobs WHERE id = :before))
@@ -116,6 +123,7 @@ public class JobRepository {
                         """)
                 .param("status", status == null ? null : status.name())
                 .param("type", type)
+                .param("queue", queue)
                 .param("scheduleId", scheduleId)
                 .param("before", before)
                 .param("limit", limit)
@@ -139,6 +147,8 @@ public class JobRepository {
                 rs.getInt("attempts"),
                 rs.getInt("max_attempts"),
                 rs.getInt("timeout_seconds"),
+                rs.getString("queue"),
+                rs.getInt("priority"),
                 rs.getBoolean("cancel_requested"),
                 rs.getString("idempotency_key"),
                 rs.getObject("schedule_id", UUID.class),

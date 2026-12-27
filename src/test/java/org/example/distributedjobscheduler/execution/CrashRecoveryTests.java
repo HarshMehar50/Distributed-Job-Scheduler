@@ -64,7 +64,7 @@ class CrashRecoveryTests {
     void anotherNodeFinishesJobOfDeadNodeAndLateResultIsRejected() {
         UUID id = createJob();
         // A node that claims a job and is never heard from again.
-        ClaimedJob deadClaim = executions.claim("dead-node", Set.of("work"), 1, LEASE).getFirst();
+        ClaimedJob deadClaim = executions.claim("dead-node", Set.of("work"), Set.of(), 1, LEASE).getFirst();
         List<Long> tokens = new CopyOnWriteArrayList<>();
 
         JobWorker survivor = startWorker(Duration.ofSeconds(5), context -> tokens.add(context.fencingToken()));
@@ -83,12 +83,12 @@ class CrashRecoveryTests {
     @Test
     void lateResultIsRejectedWhileNewOwnerIsStillRunning() {
         UUID id = createJob();
-        ClaimedJob oldClaim = executions.claim("old", Set.of("work"), 1, Duration.ZERO).getFirst();
+        ClaimedJob oldClaim = executions.claim("old", Set.of("work"), Set.of(), 1, Duration.ZERO).getFirst();
         await().atMost(Duration.ofSeconds(5)).until(() -> {
             executions.recoverExpired();
             return status(id) == JobStatus.PENDING;
         });
-        ClaimedJob newClaim = executions.claim("new", Set.of("work"), 1, Duration.ofMinutes(1)).getFirst();
+        ClaimedJob newClaim = executions.claim("new", Set.of("work"), Set.of(), 1, Duration.ofMinutes(1)).getFirst();
 
         assertThat(executions.finish(oldClaim, ExecutionStatus.SUCCEEDED, null, Duration.ZERO)).isEmpty();
         assertThat(status(id)).isEqualTo(JobStatus.RUNNING);
@@ -229,7 +229,7 @@ class CrashRecoveryTests {
             }
         };
         JobWorker worker = new JobWorker(executions, nodes, new JobHandlerRegistry(List.of(handler)),
-                new WorkerProperties(2, Duration.ofMillis(50), LEASE, shutdownTimeout,
+                new WorkerProperties(2, Set.of(), Duration.ofMillis(50), LEASE, shutdownTimeout,
                         Duration.ofMillis(100), Duration.ofSeconds(1)), json);
         started.add(worker);
         worker.start();
@@ -237,7 +237,7 @@ class CrashRecoveryTests {
     }
 
     private UUID createJob() {
-        return jobs.insert(new NewJob("work", "{}", null, 5, 60, null)).orElseThrow().id();
+        return jobs.insert(new NewJob("work", "{}", null, 5, 60, NewJob.DEFAULT_QUEUE, NewJob.DEFAULT_PRIORITY, null)).orElseThrow().id();
     }
 
     private JobStatus status(UUID id) {
