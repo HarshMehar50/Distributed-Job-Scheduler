@@ -3,6 +3,7 @@ package org.example.distributedjobscheduler.execution;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -183,7 +184,7 @@ class CrashRecoveryTests {
 
     @Test
     void interruptDoesNotLeakIntoTheNextJobOfTheThread() {
-        ActiveJob activeJob = new ActiveJob(new ClaimedJob(UUID.randomUUID(), UUID.randomUUID(), 1, 1, 60, "work", "{}"), 0);
+        ActiveJob activeJob = new ActiveJob(new ClaimedJob(UUID.randomUUID(), UUID.randomUUID(), 1, 1, 60, Duration.ZERO, "work", "{}"), 0);
         activeJob.handlerStarts();
         assertThat(activeJob.interrupt(Interruption.TIMEOUT)).isTrue();
 
@@ -192,6 +193,17 @@ class CrashRecoveryTests {
         assertThat(Thread.currentThread().isInterrupted()).isFalse();
         assertThat(activeJob.interrupt(Interruption.TIMEOUT)).isFalse();
         assertThat(Thread.currentThread().isInterrupted()).isFalse();
+    }
+
+    @Test
+    void workerIsHealthyOnlyWhileItRuns() {
+        JobWorker worker = startWorker(Duration.ofSeconds(5), context -> {
+        });
+        assertThat(worker.isHealthy()).isTrue();
+
+        worker.stop();
+
+        assertThat(worker.isHealthy()).isFalse();
     }
 
     @Test
@@ -230,7 +242,8 @@ class CrashRecoveryTests {
         };
         JobWorker worker = new JobWorker(executions, nodes, new JobHandlerRegistry(List.of(handler)),
                 new WorkerProperties(2, Set.of(), Duration.ofMillis(50), LEASE, shutdownTimeout,
-                        Duration.ofMillis(100), Duration.ofSeconds(1)), json);
+                        Duration.ofMillis(100), Duration.ofSeconds(1)), json,
+                new JobMetrics(new SimpleMeterRegistry()));
         started.add(worker);
         worker.start();
         return worker;

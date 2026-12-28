@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Job scheduler</title>
+  <link rel="stylesheet" href="/dashboard.css">
+  <script src="/dashboard.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>Job scheduler</h1>
+    <nav aria-label="Views">
+      <a href="#jobs">Jobs</a>
+      <a href="#schedules">Schedules</a>
+      <a href="#queues">Queues</a>
+      <a href="#nodes">Nodes</a>
+    </nav>
+    <button id="forget-key" type="button" hidden>Forget API key</button>
+  </header>
+
+  <main>
+    <p id="message" role="status" hidden></p>
+
+    <form id="key-form" hidden>
+      <label for="key">API key</label>
+      <input id="key" type="password" autocomplete="off" required>
+      <button type="submit">Continue</button>
+      <p class="hint">Kept only until you close this tab.</p>
+    </form>
+
+    <div id="content" hidden>
+      <dl id="tiles"></dl>
+
+      <form id="job-filters" class="filters" hidden>
+        <label>Status
+          <select name="status">
+            <option value="">All</option>
+            <option value="PENDING">Pending</option>
+            <option value="RUNNING">Running</option>
+            <option value="SUCCEEDED">Succeeded</option>
+            <option value="DEAD">Dead</option>
+            <option value="CANCELLED">Cancelled</option>
+          </select>
+        </label>
+        <label>Type <input name="type" pattern="[A-Za-z0-9._\-]{1,100}" placeholder="All" size="14"></label>
+        <label>Queue <input name="queue" pattern="[A-Za-z0-9._\-]{1,100}" placeholder="All" size="14"></label>
+      </form>
+
+      <section id="view" aria-live="off"></section>
+      <section id="details" aria-label="Job details" hidden></section>
+    </div>
+  </main>
+</body>
+</html>

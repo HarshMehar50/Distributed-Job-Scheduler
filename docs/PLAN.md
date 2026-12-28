@@ -18,8 +18,9 @@
 | **4. Failure handling** | Retries with backoff and jitter, timeouts, cancellation, dead-letter state and replay | A failing job retries on schedule, lands in dead-letter, and can be replayed | Done |
 | **5. Recurring jobs** | Cron schedules, time zones, pause/resume, missed-run and overlap policies | Three nodes create exactly one job per cron tick | Done |
 | **6a. Flow control** | Named queues, priorities, concurrency limits per queue and type, starvation protection | Limits hold across all nodes | Done |
-| **6b. HTTP jobs and security** | HTTP callbacks, request signing, SSRF protection, API keys | Callbacks work, and unsafe targets are refused | Built and tested locally; CI runs when the PR is opened |
-| **7. Operations and scale proof** | Metrics, Grafana, health checks, dashboard, multi-node load and node-kill tests, claim speed with a large blocked backlog, README | Load test results are published, with no lost jobs | Not started |
+| **6b. HTTP jobs and security** | HTTP callbacks, request signing, SSRF protection, API keys | Callbacks work, and unsafe targets are refused | Done |
+| **7a. Monitoring and dashboard** | Metrics, Grafana, health checks, web dashboard | Queue length, start delay and failures are visible, and common operations need no command line | Built and tested locally; CI runs when the PR is opened |
+| **7b. Scale proof** | Multi-node load and node-kill tests, claim speed with a large blocked backlog, README | Load test results are published, with no lost jobs | Not started |
 
 PRs 1-5 cover all the essentials.
 
@@ -150,7 +151,7 @@ A schedule creates a normal job for each cron tick. The job's `runAt` is the tim
   makes the limits exact.
 - **Large blocked backlogs are slow:** each claim scans past the jobs of a full queue. With 200,000 of
   them that took about 40 ms, and throughput of other jobs fell from about 400 to 90 per second (three
-  nodes on one laptop). To be improved in PR 7.
+  nodes on one laptop). To be improved in PR 7b.
 - **Handlers that ignore interrupts** can exceed a limit: their job stops counting once its lease
   expires, although the old handler is still running.
 
@@ -196,3 +197,44 @@ receiver should compare in constant time and refuse timestamps (Unix seconds) th
 minutes old.
 
 Handlers can throw `PermanentFailureException` to skip the remaining attempts.
+
+## Dashboard
+
+Every node serves it at its root address, for example http://localhost:8090. It shows jobs, schedules,
+queues and nodes, and can cancel and replay jobs and pause, resume and delete schedules. If the API
+needs a key, the page asks for it and keeps it until the tab is closed.
+
+`GET /stats` returns the numbers behind it: unfinished jobs per queue and the count of dead jobs.
+
+## Monitoring
+
+| Path | Meaning |
+|---|---|
+| `/actuator/health/liveness` | The process works. Restart it if not |
+| `/actuator/health/readiness` | The node can serve requests, so its database connection works |
+| `/actuator/health` | All of it, including whether the node still claims jobs and renews its leases |
+| `/actuator/prometheus` | Metrics. Needs an API key if there are any; the health checks never do |
+
+To see the metrics in Grafana, with the nodes running on this computer on ports 8090 to 8092:
+
+```
+docker compose --profile monitoring up -d    # then open http://localhost:3000/d/scheduler
+```
+
+If the nodes use API keys, Prometheus needs one too: see `monitoring/prometheus.yml`. On Linux,
+containers cannot reach nodes that listen on `127.0.0.1` only.
+
+| Metric | Meaning |
+|---|---|
+| `scheduler_job_start_delay_seconds` | From when a job was due until it was claimed, by type |
+| `scheduler_job_duration_seconds` | Run time, by type and outcome |
+| `scheduler_queue_jobs`, `scheduler_queue_oldest_due_seconds` | Backlog per queue, for the 100 busiest |
+| `scheduler_dead_jobs` | Jobs in the dead-letter state |
+| `scheduler_worker_active`, `scheduler_worker_concurrency` | How busy a node is |
+| `scheduler_schedule_ticks_total` | Cron ticks by result: `created`, `missed` or `overlap` |
+| `scheduler_executions_recovered_total`, `scheduler_results_rejected_total` | Runs lost to crashed or cut-off nodes |
+
+The queue metrics and `scheduler_dead_jobs` describe the whole cluster and are the same on every node,
+so use `max` and not `sum`. They are up to 15 seconds old.
+
+For logs as JSON, with the job and execution id as fields, set `LOGGING_STRUCTURED_FORMAT_CONSOLE=ecs`.
