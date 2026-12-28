@@ -101,7 +101,8 @@ class ExecutionRepository {
                                 attempts = attempts + 1,
                                 lease_expires_at = now() + :leaseMillis * interval '1 millisecond'
                             WHERE id = ANY (CAST(:picked AS uuid[]))
-                            RETURNING id, fencing_token, attempts, timeout_seconds, type, payload
+                            RETURNING id, fencing_token, attempts, timeout_seconds, type, payload,
+                                      extract(epoch FROM now() - next_attempt_at) * 1000 AS delay_millis
                         ), started AS (
                             INSERT INTO job_executions (id, job_id, node_id)
                             SELECT gen_random_uuid(), id, :nodeId FROM claimed
@@ -109,7 +110,7 @@ class ExecutionRepository {
                         )
                         SELECT claimed.id AS job_id, started.id AS execution_id,
                                claimed.fencing_token, claimed.attempts, claimed.timeout_seconds,
-                               claimed.type, claimed.payload
+                               claimed.type, claimed.payload, claimed.delay_millis
                         FROM claimed JOIN started ON started.job_id = claimed.id
                         """)
                 .param("picked", toArray(picked))
@@ -121,6 +122,7 @@ class ExecutionRepository {
                         rs.getLong("fencing_token"),
                         rs.getInt("attempts"),
                         rs.getInt("timeout_seconds"),
+                        Duration.ofMillis(rs.getLong("delay_millis")),
                         rs.getString("type"),
                         rs.getString("payload")))
                 .list();

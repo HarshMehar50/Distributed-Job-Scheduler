@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -197,7 +198,8 @@ class JobWorkerTests {
     private JobWorker startWorker(int concurrency, JobHandler... handlers) {
         JobWorker worker = new JobWorker(executions, nodes, new JobHandlerRegistry(List.of(handlers)),
                 new WorkerProperties(concurrency, Set.of(), Duration.ofMillis(50), Duration.ofSeconds(30), Duration.ofSeconds(20),
-                        Duration.ofMillis(100), Duration.ofSeconds(1)), json);
+                        Duration.ofMillis(100), Duration.ofSeconds(1)), json,
+                new JobMetrics(new SimpleMeterRegistry()));
         started.add(worker);
         worker.start();
         return worker;

@@ -3,6 +3,7 @@ package org.example.distributedjobscheduler.execution;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -222,7 +223,8 @@ class FlowControlTests {
     private void startWorker(Duration pollInterval, Set<String> queues, JobHandler... handlers) {
         JobWorker worker = new JobWorker(executions, nodes, new JobHandlerRegistry(List.of(handlers)),
                 new WorkerProperties(5, queues, pollInterval, Duration.ofSeconds(30), Duration.ofSeconds(5),
-                        Duration.ofMillis(100), Duration.ofSeconds(1)), json);
+                        Duration.ofMillis(100), Duration.ofSeconds(1)), json,
+                new JobMetrics(new SimpleMeterRegistry()));
         started.add(worker);
         worker.start();
     }

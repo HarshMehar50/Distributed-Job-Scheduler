@@ -61,8 +61,25 @@ class ApiKeyFilterTests {
         return new ApiKeyFilter(new ApiProperties(keys), new MockEnvironment().withProperty("server.address", address));
     }
 
+    @Test
+    void onlyHealthChecksAndDashboardFilesNeedNoKey() throws Exception {
+        ApiKeyFilter filter = filter(Map.of("web", KEY), "0.0.0.0");
+
+        assertThat(status(filter, null, "GET", "/")).isEqualTo(200);
+        assertThat(status(filter, null, "GET", "/dashboard.js")).isEqualTo(200);
+        assertThat(status(filter, null, "GET", "/actuator/health/readiness")).isEqualTo(200);
+        assertThat(status(filter, null, "GET", "/actuator/prometheus")).isEqualTo(401);
+        assertThat(status(filter, null, "GET", "/actuator/health/../prometheus")).isEqualTo(401);
+        assertThat(status(filter, null, "GET", "/stats")).isEqualTo(401);
+        assertThat(status(filter, null, "POST", "/")).isEqualTo(401);
+    }
+
     private static int status(ApiKeyFilter filter, String authorization) throws Exception {
-        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/jobs");
+        return status(filter, authorization, "GET", "/jobs");
+    }
+
+    private static int status(ApiKeyFilter filter, String authorization, String method, String path) throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest(method, path);
         if (authorization != null) {
             request.addHeader("Authorization", authorization);
         }

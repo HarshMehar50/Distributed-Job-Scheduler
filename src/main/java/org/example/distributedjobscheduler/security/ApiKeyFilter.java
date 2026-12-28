@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.List;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.Ordered;
@@ -23,7 +24,8 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 /*
   Lets only requests with a valid API key through. Without any configured keys the API is open, which is
-  allowed only while it can be reached from this machine alone.
+  allowed only while it can be reached from this machine alone. Health checks and the files of the
+  dashboard never need a key. They contain no data: the dashboard asks for a key and uses the API.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
@@ -31,6 +33,9 @@ class ApiKeyFilter extends OncePerRequestFilter {
 
     private static final Logger log = LoggerFactory.getLogger(ApiKeyFilter.class);
     private static final String SCHEME = "Bearer ";
+    // Compared with the raw path as it was sent, so there is no way around this by encoding it differently.
+    private static final Set<String> OPEN_PATHS = Set.of("/", "/index.html", "/dashboard.js", "/dashboard.css",
+            "/actuator/health", "/actuator/health/liveness", "/actuator/health/readiness");
 
     private final List<byte[]> keyHashes;
 
@@ -48,7 +53,12 @@ class ApiKeyFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
-        if (keyHashes.isEmpty() || isValid(request.getHeader(HttpHeaders.AUTHORIZATION))) {
+        // Even if a job's data ever ended up in the page as HTML, the browser would not run it.
+        response.setHeader("Content-Security-Policy",
+                "default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        response.setHeader("Referrer-Policy", "no-referrer");
+        if (keyHashes.isEmpty() || isOpen(request) || isValid(request.getHeader(HttpHeaders.AUTHORIZATION))) {
             chain.doFilter(request, response);
             return;
         }
@@ -57,6 +67,10 @@ class ApiKeyFilter extends OncePerRequestFilter {
         response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
         response.getWriter().write("""
                 {"detail":"A valid API key is required","status":401,"title":"Unauthorized"}""");
+    }
+
+    private static boolean isOpen(HttpServletRequest request) {
+        return request.getMethod().equals("GET") && OPEN_PATHS.contains(request.getRequestURI());
     }
 
     private boolean isValid(String authorization) {

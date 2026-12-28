@@ -3,6 +3,7 @@ package org.example.distributedjobscheduler.schedule;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -246,7 +247,7 @@ class ScheduleTests {
     }
 
     private ScheduleRunner newNode() {
-        return new ScheduleRunner(schedules, properties, transaction);
+        return new ScheduleRunner(schedules, properties, transaction, new SimpleMeterRegistry());
     }
 
     private UUID create(String request) throws Exception {

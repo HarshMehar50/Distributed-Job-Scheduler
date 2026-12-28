@@ -43,22 +43,26 @@ class JobWorker implements SmartLifecycle {
     private final JobHandlerRegistry handlers;
     private final WorkerProperties properties;
     private final JsonMapper json;
+    private final JobMetrics metrics;
     private final String nodeId = hostName() + "-" + UUID.randomUUID().toString().substring(0, 8);
 
     private final Map<UUID, ActiveJob> active = new ConcurrentHashMap<>();
 
     private volatile boolean running;
-    private Thread poller;
+    private volatile long lastHeartbeatNanos;
+    private volatile Thread poller;
     private ExecutorService workers;
     private ScheduledThreadPoolExecutor timers;
 
     JobWorker(ExecutionRepository executions, NodeRepository nodes, JobHandlerRegistry handlers,
-            WorkerProperties properties, JsonMapper json) {
+            WorkerProperties properties, JsonMapper json, JobMetrics metrics) {
         this.executions = executions;
         this.nodes = nodes;
         this.handlers = handlers;
         this.properties = properties;
         this.json = json;
+        this.metrics = metrics;
+        metrics.registerWorker(active, properties.concurrency());
     }
 
     @Override
@@ -67,6 +71,7 @@ class JobWorker implements SmartLifecycle {
             return;
         }
         running = true;
+        lastHeartbeatNanos = System.nanoTime();
         ExecutorService pool = Executors.newFixedThreadPool(
                 properties.concurrency(), Thread.ofPlatform().name("job-worker-", 1).factory());
         workers = pool;
@@ -129,6 +134,13 @@ class JobWorker implements SmartLifecycle {
         return running;
     }
 
+    // Whether this node still looks for jobs and has reached the database within the last lease.
+    boolean isHealthy() {
+        Thread currentPoller = poller;
+        return running && currentPoller != null && currentPoller.isAlive()
+                && System.nanoTime() - lastHeartbeatNanos < properties.leaseDuration().toNanos();
+    }
+
     String nodeId() {
         return nodeId;
     }
@@ -184,8 +196,10 @@ class JobWorker implements SmartLifecycle {
         try {
             nodes.heartbeat(nodeId);
             renewLeases();
+            lastHeartbeatNanos = System.nanoTime();
             int recovered = executions.recoverExpired();
             if (recovered > 0) {
+                metrics.executionsRecovered(recovered);
                 log.warn("Put {} jobs with an expired lease back in the queue", recovered);
             }
             nodes.deleteUnseenForAWeek();
@@ -252,6 +266,7 @@ class JobWorker implements SmartLifecycle {
         try {
             long start = System.nanoTime();
             Throwable failure = null;
+            metrics.jobStarted(job);
             activeJob.handlerStarts();
             Future<?> timeout = timers.schedule(
                     () -> activeJob.interrupt(Interruption.TIMEOUT), job.timeoutSeconds(), TimeUnit.SECONDS);
@@ -263,9 +278,10 @@ class JobWorker implements SmartLifecycle {
             }
             Interruption interruption = activeJob.handlerEnds();
             timeout.cancel(false);
-            long millis = (System.nanoTime() - start) / 1_000_000;
+            Duration duration = Duration.ofNanos(System.nanoTime() - start);
 
             ExecutionStatus outcome = outcome(failure, interruption);
+            metrics.jobEnded(job, outcome, duration);
             Optional<JobStatus> jobStatus = executions.finish(job, outcome, describe(failure, interruption, job),
                     retryDelay(outcome, failure, job));
             if (outcome == ExecutionStatus.FAILED) {
@@ -273,8 +289,9 @@ class JobWorker implements SmartLifecycle {
             }
             if (jobStatus.isPresent()) {
                 log.info("Attempt {} of job type {} ended {} after {} ms, job is now {}",
-                        job.attempt(), job.type(), outcome, millis, jobStatus.get());
+                        job.attempt(), job.type(), outcome, duration.toMillis(), jobStatus.get());
             } else {
+                metrics.resultRejected();
                 log.warn("Result {} rejected: the job no longer belongs to this node", outcome);
             }
         } catch (RuntimeException e) {

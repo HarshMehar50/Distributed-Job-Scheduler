@@ -1,5 +1,6 @@
 package org.example.distributedjobscheduler.schedule;
 
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Instant;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -19,11 +20,14 @@ class ScheduleRunner {
     private final ScheduleRepository schedules;
     private final ScheduleProperties properties;
     private final TransactionTemplate transaction;
+    private final MeterRegistry registry;
 
-    ScheduleRunner(ScheduleRepository schedules, ScheduleProperties properties, TransactionTemplate transaction) {
+    ScheduleRunner(ScheduleRepository schedules, ScheduleProperties properties, TransactionTemplate transaction,
+            MeterRegistry registry) {
         this.schedules = schedules;
         this.properties = properties;
         this.transaction = transaction;
+        this.registry = registry;
     }
 
     @Scheduled(fixedDelayString = "${scheduler.schedule.poll-interval:1s}")
@@ -54,12 +58,16 @@ class ScheduleRunner {
             } else {
                 next = ticks.after(missedBefore);
             }
+            String result = "created";
             if (missed && schedule.missedRunPolicy() == MissedRunPolicy.SKIP) {
+                result = "missed";
                 log.warn("Schedule {} skipped its missed runs from {} until {}", schedule.name(), tick, missedBefore);
             } else if (!schedules.createJob(schedule)) {
+                result = "overlap";
                 log.warn("Schedule {} skipped its run at {}: the previous job is unfinished", schedule.name(), tick);
             }
             schedules.setNextRun(schedule.id(), next);
+            registry.counter("scheduler.schedule.ticks", "result", result).increment();
         } catch (IllegalArgumentException e) {
             // Possible if this Java version does not know the time zone. It must not hold up other schedules.
             log.error("Pausing schedule {}: its next run cannot be calculated", schedule.name(), e);

@@ -3,6 +3,7 @@ package org.example.distributedjobscheduler.execution;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -279,7 +280,8 @@ class FailureHandlingTests {
             }
         };
         JobWorker worker = new JobWorker(executions, nodes, new JobHandlerRegistry(List.of(handler)),
-                properties(RETRY_BASE, Duration.ofSeconds(1)), json);
+                properties(RETRY_BASE, Duration.ofSeconds(1)), json,
+                new JobMetrics(new SimpleMeterRegistry()));
         started.add(worker);
         worker.start();
     }
