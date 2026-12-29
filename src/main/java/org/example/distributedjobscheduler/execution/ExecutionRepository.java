@@ -50,47 +50,90 @@ class ExecutionRepository {
     }
 
     /*
-      Chooses jobs by rank. A job whose queue or type is full does not hold up those behind it: if any
-      were left out, the search is repeated without the full queues and types. Every round but the last
-      fills at least one more of them, so this ends.
+      Chooses and locks jobs by rank. A job whose queue or type is full does not hold up those behind it:
+      its queue or type is left out of the next round. A round can also come up short because other nodes
+      have locked some of the jobs. Each round looks at jobs that no earlier one did, so this ends.
      */
     private List<UUID> pick(Set<String> types, Set<String> queues, int limit, LimitTracker tracker) {
         List<UUID> picked = new ArrayList<>();
-        boolean leftOut = true;
-        while (leftOut && picked.size() < limit) {
-            List<Candidate> candidates = jdbc.sql("""
-                            SELECT id, queue, type FROM jobs
-                            WHERE status = 'PENDING'
-                              AND job_rank(next_attempt_at, priority) <= now()
-                              AND next_attempt_at <= now()
-                              AND type = ANY (:types)
-                              AND (cardinality(CAST(:queues AS text[])) = 0 OR queue = ANY (:queues))
-                              AND type <> ALL (:fullTypes)
-                              AND queue <> ALL (:fullQueues)
-                              AND id <> ALL (CAST(:picked AS uuid[]))
-                            ORDER BY job_rank(next_attempt_at, priority)
-                            LIMIT :limit
-                            FOR UPDATE SKIP LOCKED
-                            """)
-                    .param("types", types.toArray(String[]::new))
-                    .param("queues", queues.toArray(String[]::new))
-                    .param("fullTypes", tracker.full(LimitScope.TYPE))
-                    .param("fullQueues", tracker.full(LimitScope.QUEUE))
-                    .param("picked", toArray(picked))
-                    .param("limit", limit - picked.size())
-                    .query((rs, rowNum) -> new Candidate(
-                            rs.getObject("id", UUID.class), rs.getString("queue"), rs.getString("type")))
-                    .list();
-            leftOut = false;
-            for (Candidate candidate : candidates) {
+        List<UUID> seen = new ArrayList<>();
+        while (picked.size() < limit) {
+            int missing = limit - picked.size();
+            // Some more than needed, for those that other nodes are claiming right now.
+            int wanted = 2 * missing + 20;
+            List<UUID> due = findDue(types, queues, tracker, seen, wanted);
+            List<Candidate> locked = due.isEmpty() ? List.of() : lock(due, missing);
+            for (Candidate candidate : locked) {
                 if (tracker.tryStart(candidate.queue(), candidate.type())) {
                     picked.add(candidate.id());
-                } else {
-                    leftOut = true;
                 }
+            }
+            if (locked.size() == missing) {
+                locked.forEach(candidate -> seen.add(candidate.id()));
+            } else if (due.size() == wanted) {
+                seen.addAll(due);
+            } else {
+                break;
             }
         }
         return picked;
+    }
+
+    /*
+      Returns the first due jobs by rank, without locking them. Jobs with the same queue, type and
+      priority form a lane. The recursive part jumps from one lane to the next in the index, however many
+      jobs each has. Within a lane, the rank has the same order as next_attempt_at.
+     */
+    private List<UUID> findDue(Set<String> types, Set<String> queues, LimitTracker tracker, List<UUID> seen, int limit) {
+        return jdbc.sql("""
+                        WITH RECURSIVE lanes AS (
+                            (SELECT queue, type, priority FROM jobs WHERE status = 'PENDING'
+                             ORDER BY queue, type, priority LIMIT 1)
+                            UNION ALL
+                            SELECT following.* FROM lanes CROSS JOIN LATERAL (
+                                SELECT queue, type, priority FROM jobs
+                                WHERE status = 'PENDING'
+                                  AND (queue, type, priority) > (lanes.queue, lanes.type, lanes.priority)
+                                ORDER BY queue, type, priority LIMIT 1
+                            ) AS following
+                        )
+                        SELECT due.id FROM lanes CROSS JOIN LATERAL (
+                            SELECT id, job_rank(next_attempt_at, priority) AS rank FROM jobs
+                            WHERE status = 'PENDING' AND next_attempt_at <= now()
+                              AND queue = lanes.queue AND type = lanes.type AND priority = lanes.priority
+                              AND id <> ALL (CAST(:seen AS uuid[]))
+                            ORDER BY next_attempt_at LIMIT :limit
+                        ) AS due
+                        WHERE lanes.type = ANY (:types)
+                          AND (cardinality(CAST(:queues AS text[])) = 0 OR lanes.queue = ANY (:queues))
+                          AND lanes.type <> ALL (:fullTypes)
+                          AND lanes.queue <> ALL (:fullQueues)
+                        ORDER BY due.rank LIMIT :limit
+                        """)
+                .param("types", types.toArray(String[]::new))
+                .param("queues", queues.toArray(String[]::new))
+                .param("fullTypes", tracker.full(LimitScope.TYPE))
+                .param("fullQueues", tracker.full(LimitScope.QUEUE))
+                .param("seen", toArray(seen))
+                .param("limit", limit)
+                .query(UUID.class)
+                .list();
+    }
+
+    // Locks the first of these jobs that are still due and not locked by another node.
+    private List<Candidate> lock(List<UUID> due, int limit) {
+        return jdbc.sql("""
+                        SELECT id, queue, type FROM jobs
+                        WHERE id = ANY (CAST(:due AS uuid[])) AND status = 'PENDING' AND next_attempt_at <= now()
+                        ORDER BY job_rank(next_attempt_at, priority)
+                        LIMIT :limit
+                        FOR UPDATE SKIP LOCKED
+                        """)
+                .param("due", toArray(due))
+                .param("limit", limit)
+                .query((rs, rowNum) -> new Candidate(
+                        rs.getObject("id", UUID.class), rs.getString("queue"), rs.getString("type")))
+                .list();
     }
 
     private List<ClaimedJob> start(String nodeId, List<UUID> picked, Duration lease) {
