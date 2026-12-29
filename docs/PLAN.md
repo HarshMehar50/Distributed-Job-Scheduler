@@ -19,8 +19,8 @@
 | **5. Recurring jobs** | Cron schedules, time zones, pause/resume, missed-run and overlap policies | Three nodes create exactly one job per cron tick | Done |
 | **6a. Flow control** | Named queues, priorities, concurrency limits per queue and type, starvation protection | Limits hold across all nodes | Done |
 | **6b. HTTP jobs and security** | HTTP callbacks, request signing, SSRF protection, API keys | Callbacks work, and unsafe targets are refused | Done |
-| **7a. Monitoring and dashboard** | Metrics, Grafana, health checks, web dashboard | Queue length, start delay and failures are visible, and common operations need no command line | Built and tested locally; CI runs when the PR is opened |
-| **7b. Scale proof** | Multi-node load and node-kill tests, claim speed with a large blocked backlog, README | Load test results are published, with no lost jobs | Not started |
+| **7a. Monitoring and dashboard** | Metrics, Grafana, health checks, web dashboard | Queue length, start delay and failures are visible, and common operations need no command line | Done |
+| **7b. Scale proof** | Multi-node load and node-kill tests, claim speed with a large blocked backlog, README | Load test results are published, with no lost jobs | Built and tested locally; CI runs when the PR is opened |
 
 PRs 1-5 cover all the essentials.
 
@@ -149,9 +149,10 @@ A schedule creates a normal job for each cron tick. The job's `runAt` is the tim
 - **Full queues and types** do not hold up other jobs.
 - **While any limit exists**, nodes claim jobs one after another instead of in parallel. That is what
   makes the limits exact.
-- **Large blocked backlogs are slow:** each claim scans past the jobs of a full queue. With 200,000 of
-  them that took about 40 ms, and throughput of other jobs fell from about 400 to 90 per second (three
-  nodes on one laptop). To be improved in PR 7b.
+- **Long backlogs are cheap:** a claim jumps over full queues and jobs that are not due yet, however
+  many there are. What it does pay for is the number of different combinations of queue, type and
+  priority among pending jobs: about 0.01 ms each. A thousand are fine; do not create a queue for each
+  of 100,000 users.
 - **Handlers that ignore interrupts** can exceed a limit: their job stops counting once its lease
   expires, although the old handler is still running.
 
@@ -238,3 +239,11 @@ The queue metrics and `scheduler_dead_jobs` describe the whole cluster and are t
 so use `max` and not `sum`. They are up to 15 seconds old.
 
 For logs as JSON, with the job and execution id as fields, set `LOGGING_STRUCTURED_FORMAT_CONSOLE=ecs`.
+
+## Load tests
+
+The [README](../README.md) has the results. `NodeKillTests` is part of the normal build: it kills two of
+three real nodes while clients send jobs, and checks that each accepted job succeeds exactly once.
+
+`./mvnw test -Dtest=LoadBenchmark` measures throughput, start delay and recovery in about six minutes.
+It starts its own Postgres and nodes, and their logs are in `target/load`. Close other programs first.

@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.example.distributedjobscheduler.IntegrationTest;
@@ -24,6 +25,7 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
 @IntegrationTest
@@ -43,6 +45,9 @@ class FlowControlTests {
 
     @Autowired
     JsonMapper json;
+
+    @Autowired
+    TransactionTemplate transaction;
 
     @Autowired
     MockMvcTester mvc;
@@ -115,6 +120,39 @@ class FlowControlTests {
 
         assertThat(claim(Set.of("ok", "blocked"), Set.of(), 2)).containsExactlyInAnyOrder(first, behind);
         assertThat(claim(Set.of("ok", "blocked"), Set.of(), 10)).isEmpty();
+    }
+
+    @Test
+    void jobsBehindLongBacklogsAreFound() {
+        limit("queues", "full", 2);
+        // More than one round looks at, so that several are needed.
+        for (int i = 0; i < 100; i++) {
+            create("a", "full", 9);
+            create("a", "later", 9, Instant.now().plus(Duration.ofMinutes(30)));
+            create("unhandled", "other", 9);
+        }
+        for (int i = 0; i < 60; i++) {
+            create("a", "open", 0);
+        }
+
+        List<UUID> claimed = claim(Set.of("a"), Set.of(), 50);
+
+        assertThat(claimed).hasSize(50).doesNotHaveDuplicates();
+        assertThat(claim(Set.of("a"), Set.of(), 50)).hasSize(12).doesNotContainAnyElementsOf(claimed);
+    }
+
+    @Test
+    void jobsLockedByAnotherNodeAreSkipped() {
+        for (int i = 0; i < 100; i++) {
+            create("a", "default", 5);
+        }
+
+        transaction.executeWithoutResult(status -> {
+            jdbc.sql("""
+                    SELECT id FROM jobs ORDER BY next_attempt_at LIMIT 95 FOR UPDATE""").query(UUID.class).list();
+            // On another connection, like another node.
+            assertThat(CompletableFuture.supplyAsync(() -> claim(Set.of("a"), Set.of(), 10)).join()).hasSize(5);
+        });
     }
 
     @Test
